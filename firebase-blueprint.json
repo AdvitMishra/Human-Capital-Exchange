@@ -1,0 +1,382 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Authenticated user role and linked fictional employee profile for the demo.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "displayName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "role": {
+          "type": "string",
+          "enum": ["Lead", "Employee"]
+        },
+        "linkedEmployeeId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["uid", "displayName", "role", "linkedEmployeeId", "createdAt", "updatedAt"]
+    },
+    "EmployeeProfile": {
+      "title": "EmployeeProfile",
+      "description": "Fictional Nimbus Retail employee profile with project history and extracted skill evidence. Contains zero demographic or protected attributes.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "enum": ["nimbus-retail"]
+        },
+        "employeeCode": {
+          "type": "string",
+          "maxLength": 32,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "jobTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "department": {
+          "type": "string",
+          "maxLength": 80
+        },
+        "availabilityStatus": {
+          "type": "string",
+          "enum": ["Available", "Partial", "Unavailable"]
+        },
+        "availabilityPct": {
+          "type": "integer"
+        },
+        "lastProjectMonthsAgo": {
+          "type": "integer"
+        },
+        "projectSource": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "projectText": {
+          "type": "string",
+          "maxLength": 2500
+        },
+        "extractedSkills": {
+          "type": "array",
+          "description": "Bounded list of canonicalized skill evidence objects (max 20)."
+        },
+        "skillsExtractedAt": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orgId",
+        "employeeCode",
+        "fullName",
+        "jobTitle",
+        "department",
+        "availabilityStatus",
+        "availabilityPct",
+        "lastProjectMonthsAgo",
+        "projectSource",
+        "projectText",
+        "extractedSkills",
+        "skillsExtractedAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "SeedMeta": {
+      "title": "SeedMeta",
+      "description": "One-time sentinel record marking that sample Nimbus Retail employees were imported.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "enum": ["nimbus-retail"]
+        },
+        "seeded": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer"
+        },
+        "seededByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "seededAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["orgId", "seeded", "count", "seededByUid", "seededAt"]
+    },
+    "ProjectRequest": {
+      "title": "ProjectRequest",
+      "description": "Internal talent staffing project with Gemini-extracted and Lead-edited required skills.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "enum": ["nimbus-retail"]
+        },
+        "title": {
+          "type": "string",
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "maxLength": 4000
+        },
+        "createdByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "requiredSkills": {
+          "type": "array",
+          "description": "Bounded list of required skills and levels (max 20)."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["draft", "active", "staffed"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orgId",
+        "title",
+        "description",
+        "createdByUid",
+        "createdByName",
+        "requiredSkills",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProjectAssignment": {
+      "title": "ProjectAssignment",
+      "description": "Lead approval or decline decision for a candidate on a project.",
+      "type": "object",
+      "properties": {
+        "projectId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "employeeTitle": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "decision": {
+          "type": "string",
+          "enum": ["approved", "declined"]
+        },
+        "isHiddenTalent": {
+          "type": "boolean"
+        },
+        "matchScore": {
+          "type": "number"
+        },
+        "matchedSkills": {
+          "type": "array"
+        },
+        "missingSkills": {
+          "type": "array"
+        },
+        "note": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "decidedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "decidedByName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "projectId",
+        "employeeId",
+        "employeeName",
+        "employeeTitle",
+        "decision",
+        "isHiddenTalent",
+        "matchScore",
+        "matchedSkills",
+        "missingSkills",
+        "note",
+        "decidedByUid",
+        "decidedByName",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "ProfileCorrection": {
+      "title": "ProfileCorrection",
+      "description": "Skill or evidence correction submitted by an employee for their own linked profile.",
+      "type": "object",
+      "properties": {
+        "orgId": {
+          "type": "string",
+          "enum": ["nimbus-retail"]
+        },
+        "employeeId": {
+          "type": "string",
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "employeeName": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "submittedByUid": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "correctionType": {
+          "type": "string",
+          "enum": ["add_skill", "update_level", "fix_evidence", "update_availability"]
+        },
+        "skillName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "canonicalName": {
+          "type": "string",
+          "maxLength": 100
+        },
+        "proposedLevel": {
+          "type": "integer"
+        },
+        "evidenceText": {
+          "type": "string",
+          "maxLength": 1500
+        },
+        "reason": {
+          "type": "string",
+          "maxLength": 500
+        },
+        "status": {
+          "type": "string",
+          "enum": ["applied", "acknowledged"]
+        },
+        "reviewedByUid": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "orgId",
+        "employeeId",
+        "employeeName",
+        "submittedByUid",
+        "correctionType",
+        "skillName",
+        "canonicalName",
+        "proposedLevel",
+        "evidenceText",
+        "reason",
+        "status",
+        "reviewedByUid",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{uid}": {
+      "schema": { "$ref": "UserAccount" },
+      "description": "Demo role and linked employee profile per authenticated user."
+    },
+    "/employees/{employeeId}": {
+      "schema": { "$ref": "EmployeeProfile" },
+      "description": "60 fictional Nimbus Retail employees with project text and extracted skills."
+    },
+    "/meta/{docId}": {
+      "schema": { "$ref": "SeedMeta" },
+      "description": "One-time seeding status sentinel."
+    },
+    "/projects/{projectId}": {
+      "schema": { "$ref": "ProjectRequest" },
+      "description": "Saved projects with extracted and edited required skills."
+    },
+    "/projects/{projectId}/assignments/{employeeId}": {
+      "schema": { "$ref": "ProjectAssignment" },
+      "description": "Lead-only approval or decline decisions for project candidates."
+    },
+    "/corrections/{correctionId}": {
+      "schema": { "$ref": "ProfileCorrection" },
+      "description": "Employee-submitted skill and evidence corrections."
+    }
+  }
+}

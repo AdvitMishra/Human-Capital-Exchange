@@ -1,0 +1,348 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Default-deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Primitive Helpers ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isVerifiedUser() && request.auth.uid == uid;
+    }
+
+    function userDocExists() {
+      return exists(/databases/$(database)/documents/users/$(request.auth.uid));
+    }
+
+    function getUserData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isLead() {
+      return isVerifiedUser() && userDocExists() && getUserData().role == 'Lead';
+    }
+
+    function isLinkedEmployee(employeeId) {
+      return isVerifiedUser()
+        && userDocExists()
+        && getUserData().role == 'Employee'
+        && getUserData().linkedEmployeeId == employeeId;
+    }
+
+    function isSeedCompleted() {
+      return exists(/databases/$(database)/documents/meta/seedStatus);
+    }
+
+    function isValidBoundedList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is map);
+    }
+
+    function isValidStringList(arr, maxLen) {
+      return arr is list && arr.size() <= maxLen && (arr.size() == 0 || arr[0] is string);
+    }
+
+    // --- Validation Blueprints ---
+    function isValidUserAccount(data, uid) {
+      return data.keys().hasAll(['uid', 'displayName', 'role', 'linkedEmployeeId', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'displayName', 'role', 'linkedEmployeeId', 'createdAt', 'updatedAt'])
+        && data.uid == uid
+        && isValidId(data.uid)
+        && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 120
+        && data.role in ['Lead', 'Employee']
+        && isValidId(data.linkedEmployeeId) && data.linkedEmployeeId.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidEmployeeProfile(data) {
+      return data.keys().hasAll([
+          'orgId', 'employeeCode', 'fullName', 'jobTitle', 'department',
+          'availabilityStatus', 'availabilityPct', 'lastProjectMonthsAgo',
+          'projectSource', 'projectText', 'extractedSkills', 'skillsExtractedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orgId', 'employeeCode', 'fullName', 'jobTitle', 'department',
+          'availabilityStatus', 'availabilityPct', 'lastProjectMonthsAgo',
+          'projectSource', 'projectText', 'extractedSkills', 'skillsExtractedAt',
+          'createdAt', 'updatedAt'
+        ])
+        && data.orgId == 'nimbus-retail'
+        && isValidId(data.employeeCode) && data.employeeCode.size() <= 32
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 120
+        && data.jobTitle is string && data.jobTitle.size() >= 1 && data.jobTitle.size() <= 120
+        && data.department is string && data.department.size() >= 1 && data.department.size() <= 80
+        && data.availabilityStatus in ['Available', 'Partial', 'Unavailable']
+        && data.availabilityPct is int && data.availabilityPct >= 0 && data.availabilityPct <= 100
+        && data.lastProjectMonthsAgo is int && data.lastProjectMonthsAgo >= 0 && data.lastProjectMonthsAgo <= 120
+        && data.projectSource is string && data.projectSource.size() >= 1 && data.projectSource.size() <= 200
+        && data.projectText is string && data.projectText.size() >= 1 && data.projectText.size() <= 2500
+        && isValidBoundedList(data.extractedSkills, 20)
+        && data.skillsExtractedAt is string && data.skillsExtractedAt.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSeedMeta(data) {
+      return data.keys().hasAll(['orgId', 'seeded', 'count', 'seededByUid', 'seededAt'])
+        && data.keys().hasOnly(['orgId', 'seeded', 'count', 'seededByUid', 'seededAt'])
+        && data.orgId == 'nimbus-retail'
+        && data.seeded is bool && data.seeded == true
+        && data.count is int && data.count == 60
+        && isValidId(data.seededByUid)
+        && data.seededAt is timestamp;
+    }
+
+    function isValidProject(data) {
+      return data.keys().hasAll([
+          'orgId', 'title', 'description', 'createdByUid', 'createdByName',
+          'requiredSkills', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orgId', 'title', 'description', 'createdByUid', 'createdByName',
+          'requiredSkills', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.orgId == 'nimbus-retail'
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 160
+        && data.description is string && data.description.size() >= 1 && data.description.size() <= 4000
+        && isValidId(data.createdByUid)
+        && data.createdByName is string && data.createdByName.size() >= 1 && data.createdByName.size() <= 120
+        && isValidBoundedList(data.requiredSkills, 20)
+        && data.status in ['draft', 'active', 'staffed']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAssignment(data, projectId, employeeId) {
+      return data.keys().hasAll([
+          'projectId', 'employeeId', 'employeeName', 'employeeTitle', 'decision',
+          'isHiddenTalent', 'matchScore', 'matchedSkills', 'missingSkills',
+          'note', 'decidedByUid', 'decidedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'projectId', 'employeeId', 'employeeName', 'employeeTitle', 'decision',
+          'isHiddenTalent', 'matchScore', 'matchedSkills', 'missingSkills',
+          'note', 'decidedByUid', 'decidedByName', 'createdAt', 'updatedAt'
+        ])
+        && data.projectId == projectId
+        && data.employeeId == employeeId
+        && isValidId(data.projectId)
+        && isValidId(data.employeeId) && data.employeeId.size() <= 64
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && data.employeeTitle is string && data.employeeTitle.size() >= 1 && data.employeeTitle.size() <= 120
+        && data.decision in ['approved', 'declined']
+        && data.isHiddenTalent is bool
+        && data.matchScore is number && data.matchScore >= 0 && data.matchScore <= 100
+        && isValidStringList(data.matchedSkills, 20)
+        && isValidStringList(data.missingSkills, 20)
+        && data.note is string && data.note.size() <= 500
+        && isValidId(data.decidedByUid)
+        && data.decidedByName is string && data.decidedByName.size() >= 1 && data.decidedByName.size() <= 120
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidCorrection(data) {
+      return data.keys().hasAll([
+          'orgId', 'employeeId', 'employeeName', 'submittedByUid', 'correctionType',
+          'skillName', 'canonicalName', 'proposedLevel', 'evidenceText', 'reason',
+          'status', 'reviewedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'orgId', 'employeeId', 'employeeName', 'submittedByUid', 'correctionType',
+          'skillName', 'canonicalName', 'proposedLevel', 'evidenceText', 'reason',
+          'status', 'reviewedByUid', 'createdAt', 'updatedAt'
+        ])
+        && data.orgId == 'nimbus-retail'
+        && isValidId(data.employeeId) && data.employeeId.size() <= 64
+        && data.employeeName is string && data.employeeName.size() >= 1 && data.employeeName.size() <= 120
+        && isValidId(data.submittedByUid)
+        && data.correctionType in ['add_skill', 'update_level', 'fix_evidence', 'update_availability']
+        && data.skillName is string && data.skillName.size() >= 1 && data.skillName.size() <= 100
+        && data.canonicalName is string && data.canonicalName.size() >= 1 && data.canonicalName.size() <= 100
+        && data.proposedLevel is int && data.proposedLevel >= 1 && data.proposedLevel <= 5
+        && data.evidenceText is string && data.evidenceText.size() >= 1 && data.evidenceText.size() <= 1500
+        && data.reason is string && data.reason.size() >= 1 && data.reason.size() <= 500
+        && data.status in ['applied', 'acknowledged']
+        && data.reviewedByUid is string && data.reviewedByUid.size() <= 128
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // --- Collection Rules ---
+
+    // 1. User accounts (role selector & linked employee profile) - strictly owner-only
+    match /users/{uid} {
+      allow get: if isValidId(uid) && isOwner(uid);
+      allow list: if false;
+      allow create: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserAccount(incoming(), uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(uid)
+        && isOwner(uid)
+        && isValidUserAccount(incoming(), uid)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'role', 'linkedEmployeeId', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // 2. Nimbus Retail employee directory
+    match /employees/{employeeId} {
+      allow get: if isValidId(employeeId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && existing().orgId == 'nimbus-retail';
+      allow create: if isValidId(employeeId)
+        && isVerifiedUser()
+        && isValidEmployeeProfile(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && (!isSeedCompleted() || isLead());
+      allow update: if isValidId(employeeId)
+        && isVerifiedUser()
+        && isValidEmployeeProfile(incoming())
+        && incoming().orgId == existing().orgId
+        && incoming().employeeCode == existing().employeeCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isLead() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'extractedSkills', 'skillsExtractedAt', 'availabilityStatus',
+            'availabilityPct', 'lastProjectMonthsAgo', 'projectText', 'updatedAt'
+          ]))
+          ||
+          (isLinkedEmployee(employeeId) && incoming().diff(existing()).affectedKeys().hasOnly([
+            'extractedSkills', 'skillsExtractedAt', 'availabilityStatus',
+            'availabilityPct', 'projectText', 'updatedAt'
+          ]))
+        );
+      allow delete: if false;
+    }
+
+    // 3. One-time seed sentinel
+    match /meta/{docId} {
+      allow get: if isValidId(docId) && isVerifiedUser();
+      allow list: if false;
+      allow create: if docId == 'seedStatus'
+        && isVerifiedUser()
+        && !isSeedCompleted()
+        && isValidSeedMeta(incoming())
+        && incoming().seededByUid == request.auth.uid
+        && incoming().seededAt == request.time;
+      allow update, delete: if false;
+    }
+
+    // 4. Projects & Lead-only Assignments
+    match /projects/{projectId} {
+      allow get: if isValidId(projectId) && isVerifiedUser();
+      allow list: if isVerifiedUser() && existing().orgId == 'nimbus-retail';
+      allow create: if isValidId(projectId)
+        && isVerifiedUser()
+        && isValidProject(incoming())
+        && isLead()
+        && incoming().createdByUid == request.auth.uid
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(projectId)
+        && isVerifiedUser()
+        && isValidProject(incoming())
+        && isLead()
+        && incoming().orgId == existing().orgId
+        && incoming().createdByUid == existing().createdByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'description', 'requiredSkills', 'status', 'updatedAt'
+        ]);
+      allow delete: if isValidId(projectId)
+        && isLead()
+        && existing().createdByUid == request.auth.uid;
+
+      match /assignments/{employeeId} {
+        allow get: if isValidId(projectId) && isValidId(employeeId) && isVerifiedUser();
+        allow list: if isValidId(projectId) && isVerifiedUser() && existing().projectId == projectId;
+        allow create: if isValidId(projectId)
+          && isValidId(employeeId)
+          && isVerifiedUser()
+          && isValidAssignment(incoming(), projectId, employeeId)
+          && isLead()
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && exists(/databases/$(database)/documents/employees/$(employeeId))
+          && incoming().decidedByUid == request.auth.uid
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isValidId(projectId)
+          && isValidId(employeeId)
+          && isVerifiedUser()
+          && isValidAssignment(incoming(), projectId, employeeId)
+          && isLead()
+          && exists(/databases/$(database)/documents/projects/$(projectId))
+          && incoming().projectId == existing().projectId
+          && incoming().employeeId == existing().employeeId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().decidedByUid == request.auth.uid
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'decision', 'note', 'decidedByUid', 'decidedByName',
+            'matchScore', 'isHiddenTalent', 'matchedSkills', 'missingSkills', 'updatedAt'
+          ]);
+        allow delete: if isValidId(projectId) && isValidId(employeeId) && isLead();
+      }
+    }
+
+    // 5. Employee Corrections
+    match /corrections/{correctionId} {
+      allow get: if isValidId(correctionId)
+        && isVerifiedUser()
+        && (isLead() || existing().submittedByUid == request.auth.uid || isLinkedEmployee(existing().employeeId));
+      allow list: if isVerifiedUser()
+        && (isLead() || existing().submittedByUid == request.auth.uid);
+      allow create: if isValidId(correctionId)
+        && isVerifiedUser()
+        && isValidCorrection(incoming())
+        && isLinkedEmployee(incoming().employeeId)
+        && exists(/databases/$(database)/documents/employees/$(incoming().employeeId))
+        && incoming().submittedByUid == request.auth.uid
+        && incoming().status == 'applied'
+        && incoming().reviewedByUid == ''
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(correctionId)
+        && isVerifiedUser()
+        && isValidCorrection(incoming())
+        && isLead()
+        && incoming().orgId == existing().orgId
+        && incoming().employeeId == existing().employeeId
+        && incoming().submittedByUid == existing().submittedByUid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'status', 'reviewedByUid', 'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+  }
+}
