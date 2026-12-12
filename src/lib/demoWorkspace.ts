@@ -296,7 +296,16 @@ export interface DemoSessionData {
   activeProjectId: string;
 }
 
-export function createInitialDemoSession(): DemoSessionData {
+export function getSupabaseWorkspaceStorageKey(uid: string): string {
+  return `hce_supabase_workspace_v1_${uid}`;
+}
+
+export function createInitialDemoSession(overrides?: {
+  uid?: string;
+  displayName?: string;
+}): DemoSessionData {
+  const uid = overrides?.uid || 'demo_lead_user';
+  const displayName = overrides?.displayName || 'Demo Account';
   const employees = buildDemoEmployees();
   const initialExtracted = extractDemoProjectSkills(
     SAMPLE_PROJECT_BRIEF.title,
@@ -308,16 +317,16 @@ export function createInitialDemoSession(): DemoSessionData {
     orgId: 'nimbus-retail',
     title: SAMPLE_PROJECT_BRIEF.title,
     description: SAMPLE_PROJECT_BRIEF.description,
-    createdByUid: 'demo_lead_user',
-    createdByName: 'Demo Account',
+    createdByUid: uid,
+    createdByName: displayName,
     requiredSkills: initialExtracted.requiredSkills.slice(0, 4),
     status: 'active',
   };
 
   return {
     userAccount: {
-      uid: 'demo_lead_user',
-      displayName: 'Demo Account',
+      uid,
+      displayName,
       role: 'Lead',
       linkedEmployeeId: 'emp_001',
     },
@@ -331,10 +340,12 @@ export function createInitialDemoSession(): DemoSessionData {
   };
 }
 
-export function loadDemoSessionFromStorage(): DemoSessionData | null {
+export function loadDemoSessionFromStorage(
+  storageKey: string = DEMO_SESSION_STORAGE_KEY
+): DemoSessionData | null {
   if (typeof window === 'undefined') return null;
   try {
-    const raw = window.localStorage.getItem(DEMO_SESSION_STORAGE_KEY);
+    const raw = window.localStorage.getItem(storageKey);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as DemoSessionData;
     if (!parsed?.userAccount?.uid || !Array.isArray(parsed.employees)) {
@@ -346,19 +357,24 @@ export function loadDemoSessionFromStorage(): DemoSessionData | null {
   }
 }
 
-export function saveDemoSessionToStorage(session: DemoSessionData): void {
+export function saveDemoSessionToStorage(
+  session: DemoSessionData,
+  storageKey: string = DEMO_SESSION_STORAGE_KEY
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(DEMO_SESSION_STORAGE_KEY, JSON.stringify(session));
+    window.localStorage.setItem(storageKey, JSON.stringify(session));
   } catch {
     // Ignore storage quota errors in private browsing
   }
 }
 
-export function clearDemoSessionFromStorage(): void {
+export function clearDemoSessionFromStorage(
+  storageKey: string = DEMO_SESSION_STORAGE_KEY
+): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.removeItem(DEMO_SESSION_STORAGE_KEY);
+    window.localStorage.removeItem(storageKey);
   } catch {
     // Ignore
   }

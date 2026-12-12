@@ -1,6 +1,7 @@
 import { useMemo, useRef, useState, type FormEvent } from 'react';
 import {
   AlertCircle,
+  Columns3,
   Loader2,
   Sparkles,
 } from 'lucide-react';
@@ -8,6 +9,7 @@ import { SAMPLE_PROJECT_BRIEF } from '../data/nimbusEmployees';
 import { analyzeSkillGaps, computeStaffingMetrics, rankEmployeesDeterministic } from '../lib/ranking';
 import { canonicalizeSkillName } from '../lib/skillAliases';
 import { handleCardTilt, resetCardTilt, useRevealOnce } from '../lib/tilt3d';
+import { CandidateComparisonModal } from './CandidateComparisonModal';
 import { SkillGapCard } from './SkillGapCard';
 import type {
   AssignmentDecision,
@@ -77,6 +79,8 @@ export function MatchStudio({
   aiError,
 }: MatchStudioProps) {
   const [projectError, setProjectError] = useState('');
+  const [compareIds, setCompareIds] = useState<string[]>([]);
+  const [compareModalOpen, setCompareModalOpen] = useState(false);
   const projectInputRef = useRef<HTMLTextAreaElement>(null);
   const projectReveal = useRevealOnce<HTMLElement>();
   const skillsReveal = useRevealOnce<HTMLElement>();
@@ -108,6 +112,18 @@ export function MatchStudio({
   const metrics = useMemo(
     () => computeStaffingMetrics(requiredSkills, assignments, skillGaps),
     [requiredSkills, assignments, skillGaps]
+  );
+
+  const comparedCandidates = useMemo(() => {
+    const byId = new Map(ranked.map((candidate) => [candidate.employee.id, candidate]));
+    return compareIds
+      .map((id) => byId.get(id))
+      .filter((candidate): candidate is RankedCandidate => Boolean(candidate));
+  }, [ranked, compareIds]);
+
+  const compareIdSet = useMemo(
+    () => new Set(comparedCandidates.map((candidate) => candidate.employee.id)),
+    [comparedCandidates]
   );
 
   const roleMatches = useMemo(() => {
@@ -199,6 +215,52 @@ export function MatchStudio({
     matchesReveal.ref.current?.scrollIntoView({
       behavior: reduceMotion ? 'auto' : 'smooth',
       block: 'start',
+    });
+  };
+
+  const handleToggleCompare = (employeeId: string) => {
+    const rankedSet = new Set(ranked.map((candidate) => candidate.employee.id));
+    setCompareIds((prev) => {
+      const valid = prev.filter((id) => rankedSet.has(id));
+      if (valid.includes(employeeId)) {
+        return valid.filter((id) => id !== employeeId);
+      }
+      if (valid.length >= 3) {
+        return [...valid.slice(1), employeeId];
+      }
+      return [...valid, employeeId];
+    });
+  };
+
+  const handleOpenComparison = () => {
+    const selected = comparedCandidates.map((candidate) => candidate.employee.id);
+    if (selected.length >= 2) {
+      setCompareIds(selected);
+      setCompareModalOpen(true);
+      return;
+    }
+
+    const nextIds = [...selected];
+    for (const candidate of ranked) {
+      if (nextIds.length >= 3) break;
+      if (!nextIds.includes(candidate.employee.id)) {
+        nextIds.push(candidate.employee.id);
+      }
+    }
+    setCompareIds(nextIds);
+    setCompareModalOpen(true);
+  };
+
+  const handleRemoveFromCompare = (employeeId: string) => {
+    setCompareIds((prev) => prev.filter((id) => id !== employeeId));
+  };
+
+  const handleAddToCompare = (employeeId: string) => {
+    const rankedSet = new Set(ranked.map((candidate) => candidate.employee.id));
+    setCompareIds((prev) => {
+      const valid = prev.filter((id) => rankedSet.has(id));
+      if (valid.includes(employeeId) || valid.length >= 3) return valid;
+      return [...valid, employeeId];
     });
   };
 
@@ -435,19 +497,36 @@ export function MatchStudio({
             matchesReveal.visible ? 'reveal-section-visible' : ''
           }`}
         >
-          <p className="text-sm font-bold uppercase tracking-[0.16em] text-[#4F46E5]">
-            Ranked matches
-          </p>
-          <h2
-            id="matching-people-heading"
-            className="heading-gradient-accent mt-3 w-fit text-2xl font-bold tracking-[-0.02em] sm:text-3xl"
-          >
-            Matching people
-          </h2>
-          <p className="mt-2 text-sm text-[#475569] tabular-nums">
-            Ranked in code (60% evidence &amp; level · 20% recency · 20% availability ·{' '}
-            {excludedUnavailableCount} unavailable excluded)
-          </p>
+          <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="text-sm font-bold uppercase tracking-[0.16em] text-[#4F46E5]">
+                Ranked matches
+              </p>
+              <h2
+                id="matching-people-heading"
+                className="heading-gradient-accent mt-3 w-fit text-2xl font-bold tracking-[-0.02em] sm:text-3xl"
+              >
+                Matching people
+              </h2>
+              <p className="mt-2 text-sm text-[#475569] tabular-nums">
+                Ranked in code (60% evidence &amp; level · 20% recency · 20% availability ·{' '}
+                {excludedUnavailableCount} unavailable excluded)
+              </p>
+            </div>
+
+            {unextractedCount < employees.length && ranked.length >= 2 && (
+              <button
+                type="button"
+                onClick={handleOpenComparison}
+                className="min-h-11 shrink-0 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF] px-4 text-sm font-semibold text-[#4338CA] shadow-[0_3px_0_#C7D2FE] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#E0E7FF] hover:shadow-[0_5px_0_#C7D2FE,0_8px_16px_rgba(79,70,229,0.14)] active:translate-y-[3px] active:shadow-none focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-2 whitespace-nowrap"
+              >
+                <Columns3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                {comparedCandidates.length >= 2
+                  ? `Compare selected (${comparedCandidates.length})`
+                  : 'Compare top candidates'}
+              </button>
+            )}
+          </div>
 
           {unextractedCount === employees.length ? (
             <div className="mt-7 rounded-xl border border-dashed border-slate-300 bg-slate-50 p-8 text-center text-base text-slate-600">
@@ -564,6 +643,21 @@ export function MatchStudio({
                           : ''}
                       </p>
                       <div className="flex flex-wrap items-center justify-end gap-3">
+                        {ranked.length >= 2 && (
+                          <button
+                            type="button"
+                            onClick={() => handleToggleCompare(candidate.employee.id)}
+                            aria-pressed={compareIdSet.has(candidate.employee.id)}
+                            className={`min-h-11 rounded-xl border px-4 text-sm font-semibold transition-all duration-200 focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-1.5 whitespace-nowrap ${
+                              compareIdSet.has(candidate.employee.id)
+                                ? 'border-[#C7D2FE] bg-[#EEF2FF] text-[#4338CA] shadow-[0_3px_0_#C7D2FE]'
+                                : 'border-slate-300 bg-white text-[#0F172A] shadow-[0_3px_0_#CBD5E1] hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-[0_5px_0_#CBD5E1,0_9px_16px_rgba(15,23,42,0.1)] active:translate-y-[3px] active:shadow-none'
+                            }`}
+                          >
+                            <Columns3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                            {compareIdSet.has(candidate.employee.id) ? 'In comparison' : 'Compare'}
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!canDecide}
@@ -601,6 +695,32 @@ export function MatchStudio({
               })}
             </div>
           )}
+
+          {unextractedCount < employees.length && comparedCandidates.length > 0 && ranked.length >= 2 && (
+            <div className="mt-6 flex flex-col gap-3 rounded-xl border border-[#C7D2FE] bg-[#EEF2FF]/70 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+              <p className="text-sm text-[#312E81]">
+                <span className="font-semibold">Selected to compare:</span>{' '}
+                {comparedCandidates.map((candidate) => candidate.employee.fullName).join(' · ')}
+              </p>
+              <div className="flex flex-wrap items-center gap-3">
+                <button
+                  type="button"
+                  onClick={() => setCompareIds([])}
+                  className="min-h-10 rounded-lg px-3 text-sm font-semibold text-[#475569] transition-colors hover:bg-white hover:text-[#0F172A] focus-visible:outline-[#4F46E5]"
+                >
+                  Clear
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenComparison}
+                  className="min-h-10 rounded-xl bg-[#4F46E5] px-4 text-sm font-semibold text-white transition-colors hover:bg-[#4338CA] focus-visible:outline-[#4F46E5] inline-flex items-center gap-2 whitespace-nowrap"
+                >
+                  <Columns3 className="h-4 w-4 shrink-0" aria-hidden="true" />
+                  Open comparison ({comparedCandidates.length})
+                </button>
+              </div>
+            </div>
+          )}
         </section>
       )}
 
@@ -612,6 +732,21 @@ export function MatchStudio({
           hasRequiredSkills={requiredSkills.length > 0}
         />
       )}
+
+      <CandidateComparisonModal
+        open={compareModalOpen}
+        onClose={() => setCompareModalOpen(false)}
+        candidates={comparedCandidates}
+        allRankedCandidates={ranked}
+        requiredSkills={requiredSkills}
+        assignmentsByEmployeeId={assignmentByEmployeeId}
+        role={role}
+        activeProjectId={activeProjectId}
+        decidingEmployeeId={decidingEmployeeId}
+        onDecideAssignment={onDecideAssignment}
+        onRemoveCandidate={handleRemoveFromCompare}
+        onAddCandidate={handleAddToCompare}
+      />
     </div>
   );
 }

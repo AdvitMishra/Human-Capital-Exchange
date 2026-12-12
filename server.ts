@@ -1,9 +1,23 @@
+import crypto from 'node:crypto';
+import cookieParser from 'cookie-parser';
 import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
 import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import {
+  SESSION_COOKIE_NAME,
+  STATE_COOKIE_NAME,
+  consumeOAuthState,
+  createOAuthState,
+  deleteSessionEntry,
+  getRedirectUri,
+  getSessionEntry,
+  isAllowedRequestOrigin,
+  renderOAuthCallbackHtml,
+  saveSessionEntry,
+} from './server/oauthHelpers.ts';
 import { canonicalizeSkillName, mergeSkillAliases } from './src/lib/skillAliases.ts';
 
 dotenv.config({ path: '.env.local' });
@@ -38,15 +52,54 @@ function getAiClient(): GoogleGenAI {
   });
 }
 
-async function verifyFirebaseBearer(req: express.Request, res: express.Response, next: express.NextFunction) {
-  const authHeader = req.headers.authorization;
-  if (!authHeader || !authHeader.startsWith('Bearer ')) {
-    res.status(401).json({ error: 'Authentication required. Please sign in with Google.' });
+async function verifyAuthBearer(req: express.Request, res: express.Response, next: express.NextFunction) {
+  const oauthSid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+  if (getSessionEntry(oauthSid)) {
+    next();
     return;
   }
-  const idToken = authHeader.slice('Bearer '.length).trim();
-  if (!idToken || !firebaseApiKey) {
-    res.status(401).json({ error: 'Invalid authentication token or Firebase configuration.' });
+
+  const authHeader = req.headers.authorization;
+  if (!authHeader || !authHeader.startsWith('Bearer ')) {
+    res.status(401).json({ error: 'Authentication required. Please sign in.' });
+    return;
+  }
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    res.status(401).json({ error: 'Invalid authentication token.' });
+    return;
+  }
+
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supabaseAnonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
+  if (supabaseUrl && supabaseAnonKey) {
+    try {
+      const supaRes = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (supaRes.ok) {
+        const supaUser = (await supaRes.json()) as { id?: string };
+        if (supaUser?.id) {
+          next();
+          return;
+        }
+      }
+    } catch {
+      // Fall through to Firebase verification if configured
+    }
+  }
+
+  if (!firebaseApiKey) {
+    res.status(401).json({ error: 'Session expired or authentication not configured.' });
     return;
   }
 
@@ -56,12 +109,12 @@ async function verifyFirebaseBearer(req: express.Request, res: express.Response,
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken: token }),
       }
     );
 
     if (!lookupRes.ok) {
-      res.status(401).json({ error: 'Firebase session expired or invalid. Please sign in again.' });
+      res.status(401).json({ error: 'Session expired or invalid. Please sign in again.' });
       return;
     }
 
@@ -70,32 +123,192 @@ async function verifyFirebaseBearer(req: express.Request, res: express.Response,
     };
     const user = payload.users?.[0];
     if (!user?.localId || !user.emailVerified) {
-      res.status(403).json({ error: 'Verified Google account required.' });
+      res.status(403).json({ error: 'Verified account required.' });
       return;
     }
     next();
   } catch (err) {
     console.error('Token verification failed:', err);
-    res.status(502).json({ error: 'Unable to verify user session with Firebase Authentication.' });
+    res.status(502).json({ error: 'Unable to verify user session.' });
   }
 }
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '1mb' }));
+  app.use(cookieParser());
   app.use((_req, res, next) => {
     res.setHeader('Cross-Origin-Opener-Policy', 'same-origin-allow-popups');
     next();
   });
 
+  const BASE_COOKIE_OPTIONS = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/',
+  };
+
+  const STATE_COOKIE_BASE = {
+    httpOnly: true,
+    secure: true,
+    sameSite: 'none' as const,
+    path: '/auth/callback',
+  };
+
   app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  app.get('/api/auth/url', (_req, res) => {
+    const clientId = process.env['GITHUB_CLIENT_ID']?.trim();
+    const clientSecret = process.env['GITHUB_CLIENT_SECRET']?.trim();
+    if (!clientId || !clientSecret) {
+      res.status(500).json({
+        error:
+          'GitHub OAuth is not configured yet. Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in Settings > Secrets, or configure Supabase Auth.',
+      });
+      return;
+    }
+
+    const { state, nonce } = createOAuthState();
+    res.cookie(STATE_COOKIE_NAME, nonce, {
+      ...STATE_COOKIE_BASE,
+      maxAge: 10 * 60 * 1000,
+    });
+
+    const params = new URLSearchParams({
+      client_id: clientId,
+      redirect_uri: getRedirectUri('/auth/callback'),
+      response_type: 'code',
+      scope: 'read:user user:email',
+      state,
+    });
+    res.json({ url: `https://github.com/login/oauth/authorize?${params.toString()}` });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    const error = typeof req.query['error'] === 'string' ? req.query['error'] : undefined;
+    const code = typeof req.query['code'] === 'string' ? req.query['code'] : undefined;
+    const state = typeof req.query['state'] === 'string' ? req.query['state'] : undefined;
+    const stateNonce = req.cookies?.[STATE_COOKIE_NAME] as string | undefined;
+
+    res.clearCookie(STATE_COOKIE_NAME, STATE_COOKIE_BASE);
+
+    if (error || !code || !consumeOAuthState(state, stateNonce)) {
+      res.status(400).type('html').send(renderOAuthCallbackHtml(false, error || 'Invalid OAuth state'));
+      return;
+    }
+
+    try {
+      const tokenResp = await fetch('https://github.com/login/oauth/access_token', {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/x-www-form-urlencoded',
+        },
+        body: new URLSearchParams({
+          grant_type: 'authorization_code',
+          client_id: process.env['GITHUB_CLIENT_ID'] || '',
+          client_secret: process.env['GITHUB_CLIENT_SECRET'] || '',
+          code,
+          redirect_uri: getRedirectUri('/auth/callback'),
+        }),
+      });
+
+      const tokenData = (await tokenResp.json()) as {
+        access_token?: string;
+        error?: string;
+        error_description?: string;
+      };
+      if (!tokenResp.ok || !tokenData.access_token) {
+        throw new Error(tokenData.error_description || tokenData.error || 'Token exchange failed');
+      }
+
+      const profileResp = await fetch('https://api.github.com/user', {
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: `Bearer ${tokenData.access_token}`,
+          'User-Agent': 'human-capital-exchange',
+        },
+      });
+      if (!profileResp.ok) {
+        throw new Error('Unable to load GitHub user profile');
+      }
+      const profile = (await profileResp.json()) as {
+        id: number;
+        login: string;
+        name?: string | null;
+        email?: string | null;
+      };
+
+      let resolvedEmail = profile.email || '';
+      if (!resolvedEmail) {
+        try {
+          const emailResp = await fetch('https://api.github.com/user/emails', {
+            headers: {
+              Accept: 'application/vnd.github+json',
+              Authorization: `Bearer ${tokenData.access_token}`,
+              'User-Agent': 'human-capital-exchange',
+            },
+          });
+          if (emailResp.ok) {
+            const emails = (await emailResp.json()) as Array<{
+              email: string;
+              primary: boolean;
+              verified: boolean;
+            }>;
+            const primary = emails.find((e) => e.primary && e.verified) || emails.find((e) => e.verified) || emails[0];
+            if (primary?.email) resolvedEmail = primary.email;
+          }
+        } catch {
+          // Optional email lookup
+        }
+      }
+
+      const sessionId = crypto.randomBytes(32).toString('hex');
+      saveSessionEntry(sessionId, tokenData.access_token, {
+        id: String(profile.id),
+        login: profile.login,
+        name: (profile.name || profile.login || 'GitHub User').trim(),
+        email: resolvedEmail || `${profile.login}@users.noreply.github.com`,
+      });
+      res.cookie(SESSION_COOKIE_NAME, sessionId, {
+        ...BASE_COOKIE_OPTIONS,
+        maxAge: 7 * 24 * 60 * 60 * 1000,
+      });
+      res.type('html').send(renderOAuthCallbackHtml(true));
+    } catch (err) {
+      console.error('GitHub OAuth callback error:', err);
+      res.status(500).type('html').send(renderOAuthCallbackHtml(false, 'GitHub authentication failed'));
+    }
+  });
+
+  app.get('/api/auth/status', (req, res) => {
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    const entry = getSessionEntry(sid);
+    res.json({
+      connected: Boolean(entry),
+      user: entry ? entry.user : null,
+    });
+  });
+
+  app.post('/api/auth/logout', (req, res) => {
+    if (!isAllowedRequestOrigin(req.headers.origin)) {
+      res.status(403).json({ error: 'Forbidden origin' });
+      return;
+    }
+    const sid = req.cookies?.[SESSION_COOKIE_NAME] as string | undefined;
+    deleteSessionEntry(sid);
+    res.clearCookie(SESSION_COOKIE_NAME, BASE_COOKIE_OPTIONS);
     res.json({ ok: true });
   });
 
   /**
    * 1. Extract required skills & proficiency levels (1-5) from a project description.
    */
-  app.post('/api/ai/extract-project-skills', verifyFirebaseBearer, async (req, res) => {
+  app.post('/api/ai/extract-project-skills', verifyAuthBearer, async (req, res) => {
     try {
       const { title, description } = req.body as { title?: string; description?: string };
       if (typeof description !== 'string' || description.trim().length < 10) {
@@ -191,7 +404,7 @@ async function startServer() {
   /**
    * 2. Extract employee skills with evidence quotes from project text and merge aliases.
    */
-  app.post('/api/ai/extract-employee-skills', verifyFirebaseBearer, async (req, res) => {
+  app.post('/api/ai/extract-employee-skills', verifyAuthBearer, async (req, res) => {
     try {
       const { employees } = req.body as {
         employees?: Array<{

@@ -6,12 +6,15 @@ import { canUsePointerMotion } from '../lib/tilt3d';
 import type { EmployeeProfile, ProjectRequest, UserRole } from '../types/exchange';
 
 export type AppTab = 'match' | 'gaps' | 'employees' | 'profile' | 'features';
+export type SignedOutSectionId = 'overview' | 'workflow' | 'evidence' | 'features' | 'get-started';
 
 interface HeaderNavProps {
   signedIn?: boolean;
   isDemoMode?: boolean;
   activeTab: AppTab;
   onSelectTab: (tab: AppTab) => void;
+  activeSignedOutSection?: SignedOutSectionId;
+  onSelectSignedOutSection?: (section: SignedOutSectionId, anchorId: string) => void;
   onNewProject: () => void;
   onSignIn?: () => void;
   authLoading?: boolean;
@@ -34,6 +37,14 @@ const NAV_ITEMS: Array<{ id: AppTab; label: string; href: string }> = [
   { id: 'employees', label: 'Employees', href: '#employees' },
   { id: 'profile', label: 'My Profile', href: '#my-profile' },
   { id: 'features', label: 'Features', href: '#features' },
+];
+
+const SIGNED_OUT_ITEMS: Array<{ id: SignedOutSectionId; label: string; anchorId: string }> = [
+  { id: 'overview', label: 'Overview', anchorId: 'auth-card' },
+  { id: 'workflow', label: 'How It Works', anchorId: 'workflow' },
+  { id: 'evidence', label: 'Evidence', anchorId: 'evidence-proof' },
+  { id: 'features', label: 'Features', anchorId: 'features' },
+  { id: 'get-started', label: 'Get Started', anchorId: 'get-started' },
 ];
 
 const HEADER_BRAND_TOKENS = [
@@ -92,6 +103,8 @@ export function HeaderNav({
   isDemoMode = false,
   activeTab,
   onSelectTab,
+  activeSignedOutSection = 'overview',
+  onSelectSignedOutSection,
   onNewProject,
   onSignIn,
   authLoading = false,
@@ -149,7 +162,11 @@ export function HeaderNav({
           aria-label="Human Capital Exchange home"
           onClick={(e) => {
             e.preventDefault();
-            onSelectTab('match');
+            if (signedIn) {
+              onSelectTab('match');
+            } else {
+              onSelectSignedOutSection?.('overview', 'auth-card');
+            }
           }}
           className="group flex min-h-11 min-w-0 items-center gap-3 rounded-xl focus-visible:outline-indigo-600"
         >
@@ -169,27 +186,49 @@ export function HeaderNav({
         </a>
 
         <nav aria-label="Primary navigation" className="hidden items-center md:flex xl:gap-1">
-          {NAV_ITEMS.map((item) => {
-            const isActive = activeTab === item.id;
-            return (
-              <a
-                key={item.id}
-                href={item.href}
-                aria-current={isActive ? 'page' : undefined}
-                onClick={(e) => {
-                  e.preventDefault();
-                  onSelectTab(item.id);
-                }}
-                className={`flex min-h-11 items-center whitespace-nowrap rounded-xl px-2.5 text-sm font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] lg:px-3 lg:text-[15px] xl:px-3.5 xl:text-base ${
-                  isActive
-                    ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
-                    : 'text-[#475569] hover:bg-slate-50 hover:text-[#0F172A]'
-                }`}
-              >
-                {item.label}
-              </a>
-            );
-          })}
+          {signedIn
+            ? NAV_ITEMS.map((item) => {
+                const isActive = activeTab === item.id;
+                return (
+                  <a
+                    key={item.id}
+                    href={item.href}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectTab(item.id);
+                    }}
+                    className={`flex min-h-11 items-center whitespace-nowrap rounded-xl px-2.5 text-sm font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] lg:px-3 lg:text-[15px] xl:px-3.5 xl:text-base ${
+                      isActive
+                        ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
+                        : 'text-[#475569] hover:bg-slate-50 hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {item.label}
+                  </a>
+                );
+              })
+            : SIGNED_OUT_ITEMS.map((item) => {
+                const isActive = activeSignedOutSection === item.id;
+                return (
+                  <a
+                    key={item.id}
+                    href={`#${item.anchorId}`}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onSelectSignedOutSection?.(item.id, item.anchorId);
+                    }}
+                    className={`flex min-h-11 items-center whitespace-nowrap rounded-xl px-2.5 text-sm font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] lg:px-3 lg:text-[15px] xl:px-3.5 xl:text-base ${
+                      isActive
+                        ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
+                        : 'text-[#475569] hover:bg-slate-50 hover:text-[#0F172A]'
+                    }`}
+                  >
+                    {item.label}
+                  </a>
+                );
+              })}
         </nav>
 
         <div className="flex shrink-0 items-center gap-3">
@@ -228,7 +267,7 @@ export function HeaderNav({
                     <div className="space-y-2">
                       <div className="flex items-center justify-between">
                         <span className="text-[11px] font-bold uppercase tracking-wider text-[#4F46E5]">
-                          Demo Role
+                          {isDemoMode ? 'Demo Role' : 'Workspace Role'}
                         </span>
                         <span className="inline-flex items-center gap-1 text-[11px] text-[#475569]">
                           <ShieldCheck className="w-3 h-3 text-[#4F46E5]" aria-hidden="true" />
@@ -322,7 +361,7 @@ export function HeaderNav({
                           }}
                           className="w-full figma-btn-primary px-3 py-2 text-xs font-semibold flex items-center justify-center gap-2"
                         >
-                          {authLoading ? 'Signing in...' : 'Sign in with Google'}
+                          {authLoading ? 'Signing in...' : 'Sign In'}
                         </button>
                       )}
                       <button
@@ -344,7 +383,7 @@ export function HeaderNav({
           ) : (
             <div className="hidden items-center gap-3 md:flex">
               <NewProjectButton
-                label={authLoading ? 'Signing in...' : 'Sign in with Google'}
+                label={authLoading ? 'Signing in...' : 'Sign In'}
                 disabled={authLoading}
                 onClick={onSignIn}
               />
@@ -402,28 +441,51 @@ export function HeaderNav({
                 Human Capital Exchange
               </ChatTokenizedText>
             </div>
-            {NAV_ITEMS.map((item) => {
-              const isActive = activeTab === item.id;
-              return (
-                <a
-                  key={item.id}
-                  href={item.href}
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onSelectTab(item.id);
-                    setMenuOpen(false);
-                  }}
-                  className={`flex min-h-11 items-center rounded-xl px-4 text-base font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] ${
-                    isActive
-                      ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
-                      : 'text-[#0F172A] hover:bg-slate-50'
-                  }`}
-                >
-                  {item.label}
-                </a>
-              );
-            })}
+            {signedIn
+              ? NAV_ITEMS.map((item) => {
+                  const isActive = activeTab === item.id;
+                  return (
+                    <a
+                      key={item.id}
+                      href={item.href}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onSelectTab(item.id);
+                        setMenuOpen(false);
+                      }}
+                      className={`flex min-h-11 items-center rounded-xl px-4 text-base font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] ${
+                        isActive
+                          ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
+                          : 'text-[#0F172A] hover:bg-slate-50'
+                      }`}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })
+              : SIGNED_OUT_ITEMS.map((item) => {
+                  const isActive = activeSignedOutSection === item.id;
+                  return (
+                    <a
+                      key={item.id}
+                      href={`#${item.anchorId}`}
+                      aria-current={isActive ? 'page' : undefined}
+                      onClick={(e) => {
+                        e.preventDefault();
+                        onSelectSignedOutSection?.(item.id, item.anchorId);
+                        setMenuOpen(false);
+                      }}
+                      className={`flex min-h-11 items-center rounded-xl px-4 text-base font-semibold transition-all duration-200 hover:-translate-y-[3px] hover:shadow-[0_3px_0_#CBD5E1,0_8px_14px_rgba(15,23,42,0.12)] focus-visible:outline-[#4F46E5] ${
+                        isActive
+                          ? 'bg-gradient-to-r from-[#EEF2FF] to-[#F5F3FF] text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_14px_rgba(79,70,229,0.16)]'
+                          : 'text-[#0F172A] hover:bg-slate-50'
+                      }`}
+                    >
+                      {item.label}
+                    </a>
+                  );
+                })}
 
             <div className="mt-2 border-t border-slate-200 pt-3 space-y-2">
               {signedIn ? (
@@ -455,48 +517,48 @@ export function HeaderNav({
                       {isDemoMode ? 'Exit demo' : 'Sign out'}
                     </button>
                   </div>
-                  {isDemoMode && (
-                    <div className="space-y-2 border-t border-slate-100 pt-2">
-                      <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
-                        <button
-                          type="button"
-                          onClick={() => onChangeRole('Lead', linkedEmployeeId)}
-                          className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                            role === 'Lead' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-                          }`}
-                        >
-                          Lead Role
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onChangeRole('Employee', linkedEmployeeId)}
-                          className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
-                            role === 'Employee' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
-                          }`}
-                        >
-                          Employee Role
-                        </button>
-                      </div>
-                      {onSignIn && (
-                        <button
-                          type="button"
-                          disabled={authLoading}
-                          onClick={() => {
-                            setMenuOpen(false);
-                            onSignIn();
-                          }}
-                          className="w-full figma-btn-secondary px-3 py-2 text-xs font-semibold text-[#4F46E5]"
-                        >
-                          {authLoading ? 'Signing in...' : 'Sign in with Google'}
-                        </button>
-                      )}
+                  <div className="space-y-2 border-t border-slate-100 pt-2">
+                    <div className="grid grid-cols-2 gap-1.5 bg-slate-100 p-1 rounded-xl">
+                      <button
+                        type="button"
+                        disabled={savingRole}
+                        onClick={() => onChangeRole('Lead', linkedEmployeeId)}
+                        className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                          role === 'Lead' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Lead Role
+                      </button>
+                      <button
+                        type="button"
+                        disabled={savingRole}
+                        onClick={() => onChangeRole('Employee', linkedEmployeeId)}
+                        className={`py-1.5 text-xs font-semibold rounded-lg transition-colors ${
+                          role === 'Employee' ? 'bg-white text-indigo-700 shadow-xs' : 'text-slate-600'
+                        }`}
+                      >
+                        Employee Role
+                      </button>
                     </div>
-                  )}
+                    {isDemoMode && onSignIn && (
+                      <button
+                        type="button"
+                        disabled={authLoading}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onSignIn();
+                        }}
+                        className="w-full figma-btn-secondary px-3 py-2 text-xs font-semibold text-[#4F46E5]"
+                      >
+                        {authLoading ? 'Signing in...' : 'Sign In'}
+                      </button>
+                    )}
+                  </div>
                 </>
               ) : (
                 <NewProjectButton
                   mobile
-                  label={authLoading ? 'Signing in...' : 'Sign in with Google'}
+                  label={authLoading ? 'Signing in...' : 'Sign In'}
                   disabled={authLoading}
                   onClick={() => {
                     setMenuOpen(false);

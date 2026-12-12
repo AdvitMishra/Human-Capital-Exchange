@@ -32,15 +32,46 @@ export async function verifyFirebaseBearerRequest(request: Request): Promise<Res
   const authHeader = request.headers.get('authorization');
   if (!authHeader || !authHeader.startsWith('Bearer ')) {
     return Response.json(
-      { error: 'Authentication required. Please sign in with Google.' },
+      { error: 'Authentication required. Please sign in.' },
       { status: 401 }
     );
   }
-  const idToken = authHeader.slice('Bearer '.length).trim();
+  const token = authHeader.slice('Bearer '.length).trim();
+  if (!token) {
+    return Response.json({ error: 'Invalid authentication token.' }, { status: 401 });
+  }
+
+  const supabaseUrl = (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '').trim();
+  const supabaseAnonKey = (
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    ''
+  ).trim();
+
+  if (supabaseUrl && supabaseAnonKey) {
+    try {
+      const supaRes = await fetch(`${supabaseUrl.replace(/\/+$/, '')}/auth/v1/user`, {
+        method: 'GET',
+        headers: {
+          apikey: supabaseAnonKey,
+          Authorization: `Bearer ${token}`,
+        },
+      });
+      if (supaRes.ok) {
+        const supaUser = (await supaRes.json()) as { id?: string };
+        if (supaUser?.id) {
+          return null;
+        }
+      }
+    } catch {
+      // Fall through to Firebase check
+    }
+  }
+
   const firebaseApiKey = getFirebaseApiKey();
-  if (!idToken || !firebaseApiKey) {
+  if (!firebaseApiKey) {
     return Response.json(
-      { error: 'Invalid authentication token or Firebase configuration.' },
+      { error: 'Invalid authentication token or configuration.' },
       { status: 401 }
     );
   }
@@ -51,13 +82,13 @@ export async function verifyFirebaseBearerRequest(request: Request): Promise<Res
       {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
+        body: JSON.stringify({ idToken: token }),
       }
     );
 
     if (!lookupRes.ok) {
       return Response.json(
-        { error: 'Firebase session expired or invalid. Please sign in again.' },
+        { error: 'Session expired or invalid. Please sign in again.' },
         { status: 401 }
       );
     }
@@ -67,12 +98,12 @@ export async function verifyFirebaseBearerRequest(request: Request): Promise<Res
     };
     const user = payload.users?.[0];
     if (!user?.localId || !user.emailVerified) {
-      return Response.json({ error: 'Verified Google account required.' }, { status: 403 });
+      return Response.json({ error: 'Verified account required.' }, { status: 403 });
     }
     return null;
   } catch {
     return Response.json(
-      { error: 'Unable to verify user session with Firebase Authentication.' },
+      { error: 'Unable to verify user session.' },
       { status: 502 }
     );
   }

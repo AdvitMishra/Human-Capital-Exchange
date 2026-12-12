@@ -1,26 +1,30 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import type { User as SupabaseUser } from '@supabase/supabase-js';
 import { onAuthStateChanged, signOut, type User } from 'firebase/auth';
-import { AlertCircle, ArrowDown, ArrowRight, Database, Loader2, RefreshCw, UserCheck } from 'lucide-react';
+import { AlertCircle, ArrowRight, Database, Loader2, UserCheck } from 'lucide-react';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { EmployeeProfileView } from './components/EmployeeProfileView';
 import { FloatingBackgroundCubes } from './components/FloatingBackgroundCubes';
-import { HeaderNav, type AppTab } from './components/HeaderNav';
+import { HeaderNav, type AppTab, type SignedOutSectionId } from './components/HeaderNav';
+import { LandingSections } from './components/LandingSections';
 import { MatchStudio } from './components/MatchStudio';
 import { SkillGapCard } from './components/SkillGapCard';
 import { TalentDirectory } from './components/TalentDirectory';
 import FeaturesSection from './components/ui/features-section';
-import { LiquidButton } from './components/ui/liquid-glass-button';
 import { CinematicFooter } from './components/ui/motion-footer';
 import {
   buildDemoEmployees,
   clearDemoSessionFromStorage,
   createInitialDemoSession,
   extractDemoProjectSkills,
+  getSupabaseWorkspaceStorageKey,
   loadDemoSessionFromStorage,
   saveDemoSessionToStorage,
   type DemoSessionData,
 } from './lib/demoWorkspace';
 import { auth, signInWithGoogle } from './lib/firebase';
+import { isTrustedOAuthOrigin } from './lib/oauthOrigin';
+import { formatSupabaseAuthError, startSupabaseOAuth, supabase } from './lib/supabase';
 import {
   checkSeedStatus,
   fetchCorrections,
@@ -52,18 +56,77 @@ import type {
   UserRole,
 } from './types/exchange';
 
+interface GitHubOAuthUser {
+  id: string;
+  login: string;
+  name: string;
+  email: string;
+}
+
+function GoogleMark() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+      <path
+        fill="#4285F4"
+        d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z"
+      />
+    </svg>
+  );
+}
+
+function GitHubMark() {
+  return (
+    <svg className="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+      <path
+        fillRule="evenodd"
+        clipRule="evenodd"
+        d="M12 0C5.37 0 0 5.37 0 12c0 5.31 3.435 9.795 8.205 11.385.6.105.825-.255.825-.57 0-.285-.015-1.23-.015-2.235-3.015.555-3.795-.735-4.035-1.41-.135-.345-.72-1.41-1.23-1.695-.42-.225-1.02-.78-.015-.795.945-.015 1.62.87 1.845 1.23 1.08 1.815 2.805 1.305 3.495.99.105-.78.42-1.305.765-1.605-2.67-.3-5.46-1.335-5.46-5.925 0-1.305.465-2.385 1.23-3.225-.12-.3-.54-1.53.12-3.18 0 0 1.005-.315 3.3 1.23.96-.27 1.98-.405 3-.405s2.04.135 3 .405c2.295-1.56 3.3-1.23 3.3-1.23.66 1.65.24 2.88.12 3.18.765.84 1.23 1.905 1.23 3.225 0 4.605-2.805 5.625-5.475 5.925.435.375.81 1.095.81 2.22 0 1.605-.015 2.895-.015 3.3 0 .315.225.69.825.57A12.02 12.02 0 0 0 24 12c0-6.63-5.37-12-12-12Z"
+      />
+    </svg>
+  );
+}
+
 function ExchangeWorkspace() {
-  const [authReady, setAuthReady] = useState(false);
+  const [firebaseReady, setFirebaseReady] = useState(false);
+  const [supabaseReady, setSupabaseReady] = useState(false);
+  const [githubReady, setGithubReady] = useState(false);
   const [user, setUser] = useState<User | null>(null);
+  const [supabaseUser, setSupabaseUser] = useState<SupabaseUser | null>(null);
+  const [supabaseAccessToken, setSupabaseAccessToken] = useState<string | null>(null);
+  const [githubUser, setGithubUser] = useState<GitHubOAuthUser | null>(null);
   const [isDemoMode, setIsDemoMode] = useState(false);
   const [demoAssignmentsByProject, setDemoAssignmentsByProject] = useState<Record<string, ProjectAssignment[]>>({});
   const [userAccount, setUserAccount] = useState<UserAccount | null>(null);
+  const [authMode, setAuthMode] = useState<'signin' | 'signup'>('signin');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [emailInput, setEmailInput] = useState('');
+  const [passwordInput, setPasswordInput] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
+  const [oauthProviderLoading, setOauthProviderLoading] = useState<'google' | 'github' | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [authInfo, setAuthInfo] = useState<string | null>(null);
   const [signInNotice, setSignInNotice] = useState<string | null>(null);
 
+  const oauthPopupRef = useRef<Window | null>(null);
+  const oauthPollTimerRef = useRef<number | null>(null);
+
+  const authReady = firebaseReady && supabaseReady && githubReady;
+  const anyAuthLoading = authLoading || oauthProviderLoading !== null;
+
   const [activeTab, setActiveTab] = useState<AppTab>('match');
-  const [signedOutNav, setSignedOutNav] = useState<'match' | 'features'>('match');
+  const [signedOutSection, setSignedOutSection] = useState<SignedOutSectionId>('overview');
   const [viewedEmployeeId, setViewedEmployeeId] = useState<string | null>(null);
   const [loadingWorkspace, setLoadingWorkspace] = useState(false);
   const [isSeeded, setIsSeeded] = useState<boolean>(true);
@@ -96,30 +159,32 @@ function ExchangeWorkspace() {
     }, 4500);
   }, []);
 
-  const applyDemoSession = useCallback((session: DemoSessionData) => {
-    setIsDemoMode(true);
-    setIsSeeded(true);
-    setLoadingWorkspace(false);
-    setAiError(null);
-    setAuthError(null);
-    setSignInNotice(null);
-    setUserAccount(session.userAccount);
-    setEmployees(session.employees);
-    setProjects(session.projects);
-    setDemoAssignmentsByProject(session.assignmentsByProject || {});
-    setCorrections(session.corrections || []);
-    const activeProj =
-      session.projects.find((p) => p.id === session.activeProjectId) || session.projects[0] || null;
-    setActiveProjectId(activeProj ? activeProj.id : null);
-    setProjectTitle(activeProj ? activeProj.title : '');
-    setProjectDescription(activeProj ? activeProj.description : '');
-    setRequiredSkills(activeProj ? activeProj.requiredSkills || [] : []);
-    setAssignments(
-      activeProj ? (session.assignmentsByProject?.[activeProj.id] || []) : []
-    );
-  }, []);
+  const applyLocalWorkspaceSession = useCallback(
+    (session: DemoSessionData, demoFlag: boolean) => {
+      setIsDemoMode(demoFlag);
+      setIsSeeded(true);
+      setLoadingWorkspace(false);
+      setAiError(null);
+      setAuthError(null);
+      setAuthInfo(null);
+      setSignInNotice(null);
+      setUserAccount(session.userAccount);
+      setEmployees(session.employees);
+      setProjects(session.projects);
+      setDemoAssignmentsByProject(session.assignmentsByProject || {});
+      setCorrections(session.corrections || []);
+      const activeProj =
+        session.projects.find((p) => p.id === session.activeProjectId) || session.projects[0] || null;
+      setActiveProjectId(activeProj ? activeProj.id : null);
+      setProjectTitle(activeProj ? activeProj.title : '');
+      setProjectDescription(activeProj ? activeProj.description : '');
+      setRequiredSkills(activeProj ? activeProj.requiredSkills || [] : []);
+      setAssignments(activeProj ? session.assignmentsByProject?.[activeProj.id] || [] : []);
+    },
+    []
+  );
 
-  const persistDemoState = useCallback(
+  const persistLocalWorkspaceState = useCallback(
     (patch: Partial<DemoSessionData>) => {
       if (!userAccount) return;
       const next: DemoSessionData = {
@@ -133,14 +198,37 @@ function ExchangeWorkspace() {
             ? patch.activeProjectId
             : activeProjectId || projects[0]?.id || '',
       };
-      saveDemoSessionToStorage(next);
+      const storageKey =
+        supabaseUser && !user
+          ? getSupabaseWorkspaceStorageKey(supabaseUser.id)
+          : githubUser && !user
+            ? getSupabaseWorkspaceStorageKey(`github_${githubUser.id}`)
+            : undefined;
+      saveDemoSessionToStorage(next, storageKey);
     },
-    [userAccount, employees, projects, demoAssignmentsByProject, corrections, activeProjectId]
+    [
+      userAccount,
+      employees,
+      projects,
+      demoAssignmentsByProject,
+      corrections,
+      activeProjectId,
+      supabaseUser,
+      githubUser,
+      user,
+    ]
   );
+
+  const stopOAuthPolling = useCallback(() => {
+    if (oauthPollTimerRef.current !== null) {
+      window.clearInterval(oauthPollTimerRef.current);
+      oauthPollTimerRef.current = null;
+    }
+  }, []);
 
   useEffect(() => {
     if (!auth) {
-      setAuthReady(true);
+      setFirebaseReady(true);
       return;
     }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
@@ -149,10 +237,186 @@ function ExchangeWorkspace() {
         setIsDemoMode(false);
         clearDemoSessionFromStorage();
       }
-      setAuthReady(true);
+      setFirebaseReady(true);
     });
     return unsub;
   }, []);
+
+  useEffect(() => {
+    let mounted = true;
+    fetch('/api/auth/status', { credentials: 'include' })
+      .then(async (res) => {
+        if (!mounted || !res.ok) return;
+        const data = (await res.json()) as {
+          connected?: boolean;
+          user?: GitHubOAuthUser | null;
+        };
+        if (mounted && data.connected && data.user) {
+          setGithubUser(data.user);
+          setIsDemoMode(false);
+          clearDemoSessionFromStorage();
+        }
+      })
+      .catch(() => {
+        // Ignore status check failures in static deployments
+      })
+      .finally(() => {
+        if (mounted) setGithubReady(true);
+      });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!supabase) {
+      setSupabaseReady(true);
+      return;
+    }
+    let mounted = true;
+    const isOAuthPopup =
+      typeof window !== 'undefined' &&
+      Boolean(window.opener) &&
+      window.name === 'hce_supabase_oauth';
+
+    supabase.auth
+      .getSession()
+      .then(({ data }) => {
+        if (!mounted) return;
+        setSupabaseUser(data.session?.user ?? null);
+        setSupabaseAccessToken(data.session?.access_token ?? null);
+        if (data.session?.user) {
+          setIsDemoMode(false);
+          clearDemoSessionFromStorage();
+        }
+        setSupabaseReady(true);
+
+        const searchParams = new URLSearchParams(window.location.search);
+        const hashParams = new URLSearchParams(window.location.hash.replace(/^#/, ''));
+        const oauthErr =
+          searchParams.get('error_description') ||
+          hashParams.get('error_description') ||
+          searchParams.get('error') ||
+          hashParams.get('error');
+
+        if (isOAuthPopup && window.opener) {
+          if (oauthErr) {
+            window.opener.postMessage(
+              { type: 'SUPABASE_OAUTH_ERROR', error: oauthErr },
+              window.location.origin
+            );
+            window.close();
+          } else if (data.session) {
+            window.opener.postMessage(
+              { type: 'SUPABASE_OAUTH_SUCCESS' },
+              window.location.origin
+            );
+            window.close();
+          }
+        } else if (oauthErr) {
+          setAuthError(formatSupabaseAuthError(oauthErr));
+          window.history.replaceState(null, '', window.location.pathname);
+        }
+      })
+      .catch(() => {
+        if (mounted) setSupabaseReady(true);
+      });
+
+    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
+      setSupabaseUser(session?.user ?? null);
+      setSupabaseAccessToken(session?.access_token ?? null);
+      if (session?.user) {
+        setIsDemoMode(false);
+        clearDemoSessionFromStorage();
+        if (isOAuthPopup && window.opener) {
+          window.opener.postMessage(
+            { type: 'SUPABASE_OAUTH_SUCCESS' },
+            window.location.origin
+          );
+          window.close();
+        }
+      }
+      setSupabaseReady(true);
+    });
+
+    return () => {
+      mounted = false;
+      listener.subscription.unsubscribe();
+    };
+  }, []);
+
+  useEffect(() => {
+    const handleMessage = async (event: MessageEvent) => {
+      if (!isTrustedOAuthOrigin(event.origin)) return;
+      if (!oauthPopupRef.current || event.source !== oauthPopupRef.current) return;
+
+      const msgType = typeof event.data === 'object' && event.data !== null ? event.data.type : '';
+      if (msgType === 'OAUTH_AUTH_SUCCESS') {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthProviderLoading(null);
+        setAuthError(null);
+        try {
+          const statusRes = await fetch('/api/auth/status', { credentials: 'include' });
+          if (statusRes.ok) {
+            const data = (await statusRes.json()) as {
+              connected?: boolean;
+              user?: GitHubOAuthUser | null;
+            };
+            if (data.connected && data.user) {
+              setGithubUser(data.user);
+              setIsDemoMode(false);
+              clearDemoSessionFromStorage();
+              setActiveTab('match');
+              setViewedEmployeeId(null);
+            }
+          }
+        } catch {
+          setAuthError('GitHub session could not be verified. Please try again.');
+        }
+      } else if (msgType === 'OAUTH_AUTH_ERROR') {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthProviderLoading(null);
+        setAuthError(
+          typeof event.data?.error === 'string' && event.data.error
+            ? event.data.error
+            : 'GitHub authentication failed. Please try again.'
+        );
+      } else if (msgType === 'SUPABASE_OAUTH_SUCCESS') {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthProviderLoading(null);
+        setAuthError(null);
+        if (supabase) {
+          const { data } = await supabase.auth.getSession();
+          if (data.session?.user) {
+            setSupabaseUser(data.session.user);
+            setSupabaseAccessToken(data.session.access_token);
+            setIsDemoMode(false);
+            clearDemoSessionFromStorage();
+            setActiveTab('match');
+            setViewedEmployeeId(null);
+          }
+        }
+      } else if (msgType === 'SUPABASE_OAUTH_ERROR') {
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthProviderLoading(null);
+        setAuthError(
+          typeof event.data?.error === 'string' && event.data.error
+            ? formatSupabaseAuthError(event.data.error)
+            : 'Authentication could not be completed. Please try again.'
+        );
+      }
+    };
+
+    window.addEventListener('message', handleMessage);
+    return () => {
+      window.removeEventListener('message', handleMessage);
+      stopOAuthPolling();
+    };
+  }, [stopOAuthPolling]);
 
   const loadWorkspaceData = useCallback(async (firebaseUser: User) => {
     setLoadingWorkspace(true);
@@ -202,9 +466,47 @@ function ExchangeWorkspace() {
       return;
     }
 
+    if (supabaseUser) {
+      const storageKey = getSupabaseWorkspaceStorageKey(supabaseUser.id);
+      const displayName =
+        (typeof supabaseUser.user_metadata?.full_name === 'string' &&
+          supabaseUser.user_metadata.full_name.trim()) ||
+        supabaseUser.email?.split('@')[0] ||
+        'Nimbus Member';
+      const existing = loadDemoSessionFromStorage(storageKey);
+      const session =
+        existing ??
+        createInitialDemoSession({
+          uid: supabaseUser.id,
+          displayName,
+        });
+      if (!existing) {
+        saveDemoSessionToStorage(session, storageKey);
+      }
+      applyLocalWorkspaceSession(session, false);
+      return;
+    }
+
+    if (githubUser) {
+      const storageKey = getSupabaseWorkspaceStorageKey(`github_${githubUser.id}`);
+      const displayName = githubUser.name || githubUser.login || 'GitHub Member';
+      const existing = loadDemoSessionFromStorage(storageKey);
+      const session =
+        existing ??
+        createInitialDemoSession({
+          uid: `github_${githubUser.id}`,
+          displayName,
+        });
+      if (!existing) {
+        saveDemoSessionToStorage(session, storageKey);
+      }
+      applyLocalWorkspaceSession(session, false);
+      return;
+    }
+
     const savedDemo = loadDemoSessionFromStorage();
     if (savedDemo) {
-      applyDemoSession(savedDemo);
+      applyLocalWorkspaceSession(savedDemo, true);
       return;
     }
 
@@ -215,36 +517,306 @@ function ExchangeWorkspace() {
       setAssignments([]);
       setCorrections([]);
     }
-  }, [authReady, user, isDemoMode, applyDemoSession, loadWorkspaceData]);
+  }, [authReady, user, supabaseUser, githubUser, isDemoMode, applyLocalWorkspaceSession, loadWorkspaceData]);
 
-  const formatAuthError = (err: unknown): string => {
-    const code = typeof err === 'object' && err !== null && 'code' in err ? String((err as { code?: string }).code) : '';
+  const handleSwitchAuthMode = (nextMode: 'signin' | 'signup') => {
+    setAuthMode(nextMode);
+    setAuthError(null);
+    setAuthInfo(null);
+  };
+
+  const formatFirebaseAuthError = (err: unknown): string => {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: string }).code)
+        : '';
     const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
 
     if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-      return `Sign-in was interrupted because the Google popup closed before finishing. Allow pop-ups for this site and verify "${host}" is listed under Firebase Authentication → Authorized domains, then click Try again.`;
+      return `Google sign-in popup closed before finishing. Allow pop-ups for this site and verify "${host}" is an authorized domain, then try again.`;
     }
     if (code === 'auth/popup-blocked') {
-      return 'Your browser blocked the Google sign-in window. Allow pop-ups for this site and click Try again.';
+      return 'Your browser blocked the Google sign-in window. Please allow pop-ups for this site and try again.';
     }
     if (code === 'auth/unauthorized-domain') {
-      return `The domain "${host}" is not yet authorized in Firebase Authentication. Add it to Authorized domains in Firebase Console and click Try again.`;
+      return `The domain "${host}" is not yet authorized in Firebase Authentication. Add it to Authorized domains in Firebase Console and try again.`;
     }
     return err instanceof Error ? err.message : 'Google sign-in could not be completed. Please try again.';
   };
 
-  const handleSignIn = async () => {
-    if (authLoading) return;
+  const openSupabaseOAuthPopup = async (provider: 'google' | 'github') => {
+    const isIframe = typeof window !== 'undefined' && window.self !== window.top;
+    const { url, error } = await startSupabaseOAuth(provider, {
+      skipBrowserRedirect: isIframe,
+    });
+    if (error) {
+      setOauthProviderLoading(null);
+      setAuthError(error);
+      return;
+    }
+    if (!isIframe) {
+      return;
+    }
+    if (!url) {
+      setOauthProviderLoading(null);
+      setAuthError(`Unable to start ${provider === 'google' ? 'Google' : 'GitHub'} authentication.`);
+      return;
+    }
+
+    const popup = window.open(url, 'hce_supabase_oauth', 'width=560,height=700');
+    if (!popup) {
+      setOauthProviderLoading(null);
+      setAuthError('Please allow pop-ups for this site to sign in.');
+      return;
+    }
+
+    oauthPopupRef.current = popup;
+    stopOAuthPolling();
+    oauthPollTimerRef.current = window.setInterval(async () => {
+      if (!popup.closed) return;
+      stopOAuthPolling();
+      oauthPopupRef.current = null;
+      setOauthProviderLoading(null);
+      if (supabase) {
+        const { data } = await supabase.auth.getSession();
+        if (data.session?.user) {
+          setSupabaseUser(data.session.user);
+          setSupabaseAccessToken(data.session.access_token);
+          setIsDemoMode(false);
+          clearDemoSessionFromStorage();
+          setActiveTab('match');
+          setViewedEmployeeId(null);
+        }
+      }
+    }, 500);
+  };
+
+  const handleGoogleAuth = async () => {
+    if (anyAuthLoading) return;
+    setOauthProviderLoading('google');
+    setAuthError(null);
+    setAuthInfo(null);
+    setSignInNotice(null);
+
+    try {
+      if (supabase) {
+        await openSupabaseOAuthPopup('google');
+        return;
+      }
+      if (auth) {
+        await signInWithGoogle();
+        setOauthProviderLoading(null);
+        return;
+      }
+      setOauthProviderLoading(null);
+      setAuthError(
+        'Google authentication is not configured yet in this environment. Configure Supabase Auth or Firebase Auth, or click "Try Instant Demo" below.'
+      );
+    } catch (err) {
+      setOauthProviderLoading(null);
+      setAuthError(formatFirebaseAuthError(err));
+    }
+  };
+
+  const handleGitHubAuth = async () => {
+    if (anyAuthLoading) return;
+    setOauthProviderLoading('github');
+    setAuthError(null);
+    setAuthInfo(null);
+    setSignInNotice(null);
+
+    try {
+      if (supabase) {
+        await openSupabaseOAuthPopup('github');
+        return;
+      }
+
+      const response = await fetch('/api/auth/url', { credentials: 'include' });
+      let data: { url?: string; error?: string } = {};
+      try {
+        data = (await response.json()) as { url?: string; error?: string };
+      } catch {
+        data = {};
+      }
+      if (!response.ok || !data.url) {
+        setOauthProviderLoading(null);
+        setAuthError(
+          data.error ||
+            'GitHub authentication is not configured yet. Configure Supabase Auth or GitHub OAuth credentials.'
+        );
+        return;
+      }
+
+      const popup = window.open(data.url, 'oauth_popup', 'width=600,height=700');
+      if (!popup) {
+        setOauthProviderLoading(null);
+        setAuthError('Please allow pop-ups for this site to sign in with GitHub.');
+        return;
+      }
+
+      oauthPopupRef.current = popup;
+      stopOAuthPolling();
+      oauthPollTimerRef.current = window.setInterval(async () => {
+        if (!popup.closed) return;
+        stopOAuthPolling();
+        oauthPopupRef.current = null;
+        setOauthProviderLoading(null);
+        try {
+          const statusRes = await fetch('/api/auth/status', { credentials: 'include' });
+          if (statusRes.ok) {
+            const statusData = (await statusRes.json()) as {
+              connected?: boolean;
+              user?: GitHubOAuthUser | null;
+            };
+            if (statusData.connected && statusData.user) {
+              setGithubUser(statusData.user);
+              setIsDemoMode(false);
+              clearDemoSessionFromStorage();
+              setActiveTab('match');
+              setViewedEmployeeId(null);
+            }
+          }
+        } catch {
+          // Ignore transient status check errors when popup is closed manually
+        }
+      }, 500);
+    } catch (err) {
+      setOauthProviderLoading(null);
+      setAuthError(
+        err instanceof Error ? err.message : 'GitHub authentication could not be started.'
+      );
+    }
+  };
+
+  const handleSupabaseAuthSubmit = async (e: FormEvent<HTMLFormElement>) => {
+    e.preventDefault();
+    if (anyAuthLoading) return;
+
+    const email = emailInput.trim();
+    const password = passwordInput;
+    const fullName = fullNameInput.trim();
+
+    if (!email) {
+      setAuthError('Please enter your email address.');
+      return;
+    }
+    if (!password) {
+      setAuthError('Please enter your password.');
+      return;
+    }
+    if (authMode === 'signup' && password.length < 6) {
+      setAuthError('Password must be at least 6 characters long.');
+      return;
+    }
+
+    if (!supabase) {
+      setAuthError(
+        'Supabase email/password authentication is not configured yet in this environment. Set VITE_SUPABASE_URL and VITE_SUPABASE_ANON_KEY, use Google/GitHub above, or click "Try Instant Demo" below.'
+      );
+      return;
+    }
+
     setAuthLoading(true);
     setAuthError(null);
+    setAuthInfo(null);
     setSignInNotice(null);
+
     try {
-      await signInWithGoogle();
+      if (authMode === 'signin') {
+        const { data, error } = await supabase.auth.signInWithPassword({
+          email,
+          password,
+        });
+        if (error) {
+          setAuthError(formatSupabaseAuthError(error));
+          return;
+        }
+        if (data.session) {
+          setSupabaseUser(data.session.user);
+          setSupabaseAccessToken(data.session.access_token);
+          setIsDemoMode(false);
+          clearDemoSessionFromStorage();
+          setPasswordInput('');
+          setActiveTab('match');
+          setViewedEmployeeId(null);
+        }
+      } else {
+        const { data, error } = await supabase.auth.signUp({
+          email,
+          password,
+          options: fullName
+            ? {
+                data: {
+                  full_name: fullName,
+                },
+              }
+            : undefined,
+        });
+        if (error) {
+          setAuthError(formatSupabaseAuthError(error));
+          return;
+        }
+        if (data.session) {
+          setSupabaseUser(data.session.user);
+          setSupabaseAccessToken(data.session.access_token);
+          setIsDemoMode(false);
+          clearDemoSessionFromStorage();
+          setPasswordInput('');
+          setActiveTab('match');
+          setViewedEmployeeId(null);
+          showToast('Account created and signed in.');
+        } else if (data.user) {
+          setAuthInfo(
+            'Account created! Please check your email inbox and click the confirmation link before signing in.'
+          );
+          setAuthMode('signin');
+          setPasswordInput('');
+        }
+      }
     } catch (err) {
-      setAuthError(formatAuthError(err));
+      setAuthError(formatSupabaseAuthError(err));
     } finally {
       setAuthLoading(false);
     }
+  };
+
+  const handleScrollToSignedOutSection = useCallback(
+    (section: SignedOutSectionId, anchorId: string) => {
+      const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      setSignInNotice(null);
+      setSignedOutSection(section);
+      if (anchorId === 'auth-card') {
+        window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+        return;
+      }
+      document.getElementById(anchorId)?.scrollIntoView({
+        behavior: reduceMotion ? 'auto' : 'smooth',
+        block: 'start',
+      });
+    },
+    []
+  );
+
+  const handleSelectLandingAuthMode = useCallback((mode: 'signin' | 'signup') => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setAuthMode(mode);
+    setAuthError(null);
+    setAuthInfo(null);
+    setSignedOutSection('overview');
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    window.setTimeout(() => {
+      const targetId = mode === 'signup' ? 'auth-fullname' : 'auth-email';
+      document.getElementById(targetId)?.focus();
+    }, 150);
+  }, []);
+
+  const handleFocusSignIn = () => {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    setSignedOutSection('overview');
+    window.scrollTo({ top: 0, behavior: reduceMotion ? 'auto' : 'smooth' });
+    window.setTimeout(() => {
+      document.getElementById('auth-email')?.focus();
+    }, 120);
   };
 
   const handleDemoSignIn = (initialRole: UserRole = 'Lead') => {
@@ -258,7 +830,7 @@ function ExchangeWorkspace() {
       },
     };
     saveDemoSessionToStorage(session);
-    applyDemoSession(session);
+    applyLocalWorkspaceSession(session, true);
     setActiveTab('match');
     setViewedEmployeeId(null);
     window.scrollTo({ top: 0, behavior: 'auto' });
@@ -271,6 +843,19 @@ function ExchangeWorkspace() {
     if (user && auth) {
       await signOut(auth);
     }
+    if (supabaseUser && supabase) {
+      await supabase.auth.signOut();
+    }
+    if (githubUser) {
+      try {
+        await fetch('/api/auth/logout', { method: 'POST', credentials: 'include' });
+      } catch {
+        // Ignore network errors during logout
+      }
+    }
+    setSupabaseUser(null);
+    setSupabaseAccessToken(null);
+    setGithubUser(null);
     setIsDemoMode(false);
     clearDemoSessionFromStorage();
     setDemoAssignmentsByProject({});
@@ -279,13 +864,15 @@ function ExchangeWorkspace() {
     setProjects([]);
     setCorrections([]);
     setActiveTab('match');
-    setSignedOutNav('match');
+    setSignedOutSection('overview');
     setViewedEmployeeId(null);
     setActiveProjectId(null);
     setProjectTitle('');
     setProjectDescription('');
     setRequiredSkills([]);
     setAssignments([]);
+    setAuthError(null);
+    setAuthInfo(null);
   };
 
   const handleSeedEmployees = async () => {
@@ -306,19 +893,21 @@ function ExchangeWorkspace() {
   };
 
   const handleChangeRole = async (newRole: UserRole, newLinkedId: string) => {
-    if ((!user && !isDemoMode) || !userAccount) return;
+    if ((!user && !supabaseUser && !githubUser && !isDemoMode) || !userAccount) return;
     setSavingRole(true);
     try {
       const safeLinkedId = newLinkedId || userAccount.linkedEmployeeId || 'emp_001';
-      if (isDemoMode && !user) {
+      if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
         const nextAccount: UserAccount = {
           ...userAccount,
           role: newRole,
           linkedEmployeeId: safeLinkedId,
         };
         setUserAccount(nextAccount);
-        persistDemoState({ userAccount: nextAccount });
-        showToast(`Switched demo account to ${newRole} role.`);
+        persistLocalWorkspaceState({ userAccount: nextAccount });
+        showToast(
+          `Switched ${isDemoMode ? 'demo account' : 'workspace'} to ${newRole} role.`
+        );
         return;
       }
 
@@ -343,28 +932,74 @@ function ExchangeWorkspace() {
   };
 
   const handleExtractProjectSkills = async () => {
-    if (!user && !isDemoMode) return;
+    if (!user && !supabaseUser && !githubUser && !isDemoMode) return;
     setExtractingProject(true);
     setAiError(null);
     try {
-      if (isDemoMode && !user) {
-        const { suggestedTitle, requiredSkills: extracted } = extractDemoProjectSkills(
-          projectTitle,
-          projectDescription
-        );
-        const nextTitle = projectTitle.trim() ? projectTitle : suggestedTitle;
-        if (!projectTitle.trim()) {
+      if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
+        let nextTitle = projectTitle.trim();
+        let extracted: RequiredSkill[] = [];
+        let usedAi = false;
+
+        if ((supabaseUser && supabaseAccessToken) || githubUser) {
+          try {
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+            };
+            if (supabaseUser && supabaseAccessToken) {
+              headers.Authorization = `Bearer ${supabaseAccessToken}`;
+            }
+            const res = await fetch('/api/ai/extract-project-skills', {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                title: projectTitle,
+                description: projectDescription,
+              }),
+            });
+            if (res.ok) {
+              const data = (await res.json()) as {
+                suggestedTitle?: string;
+                requiredSkills?: RequiredSkill[];
+              };
+              if (Array.isArray(data.requiredSkills) && data.requiredSkills.length > 0) {
+                extracted = data.requiredSkills;
+                if (!nextTitle && data.suggestedTitle) {
+                  nextTitle = data.suggestedTitle;
+                }
+                usedAi = true;
+              }
+            }
+          } catch {
+            // Fall back to deterministic extraction when AI endpoint is unavailable
+          }
+        }
+
+        if (!usedAi) {
+          const fallback = extractDemoProjectSkills(projectTitle, projectDescription);
+          extracted = fallback.requiredSkills;
+          if (!nextTitle) {
+            nextTitle = fallback.suggestedTitle;
+          }
+        }
+
+        if (!projectTitle.trim() && nextTitle) {
           setProjectTitle(nextTitle);
         }
         setRequiredSkills(extracted);
+
         if (!activeProjectId) {
-          const newId = `proj_demo_${Date.now()}`;
+          const newId = `proj_${supabaseUser ? 'supa' : githubUser ? 'gh' : 'demo'}_${Date.now()}`;
           const newProj: ProjectRequest = {
             id: newId,
             orgId: 'nimbus-retail',
-            title: nextTitle,
+            title: nextTitle || 'Untitled Staffing Project',
             description: projectDescription.trim(),
-            createdByUid: userAccount?.uid || 'demo_lead_user',
+            createdByUid:
+              userAccount?.uid ||
+              supabaseUser?.id ||
+              (githubUser ? `github_${githubUser.id}` : 'demo_lead_user'),
             createdByName: userAccount?.displayName || 'Demo Account',
             requiredSkills: extracted,
             status: 'active',
@@ -372,9 +1007,13 @@ function ExchangeWorkspace() {
           const nextProjects = [newProj, ...projects];
           setActiveProjectId(newId);
           setProjects(nextProjects);
-          persistDemoState({ projects: nextProjects, activeProjectId: newId });
+          persistLocalWorkspaceState({ projects: nextProjects, activeProjectId: newId });
         }
-        showToast(`Extracted ${extracted.length} required skills in Demo mode.`);
+        showToast(
+          usedAi
+            ? `Extracted ${extracted.length} required skills with Gemini.`
+            : `Extracted ${extracted.length} required skills.`
+        );
         return;
       }
 
@@ -412,12 +1051,86 @@ function ExchangeWorkspace() {
   };
 
   const handleExtractEmployeeSkills = async () => {
-    if ((!user && !isDemoMode) || employees.length === 0) return;
-    if (isDemoMode && !user) {
+    if ((!user && !supabaseUser && !githubUser && !isDemoMode) || employees.length === 0) return;
+    if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
+      if ((supabaseUser && supabaseAccessToken) || githubUser) {
+        setExtractingEmployees(true);
+        setAiError(null);
+        const pending = employees.filter((e) => !e.skillsExtractedAt);
+        const targets = pending.length > 0 ? pending : employees;
+        setExtractionProgress({ done: 0, total: targets.length });
+        try {
+          const chunkSize = 15;
+          const updatedMap = new Map<string, ExtractedSkill[]>();
+          let aiSucceeded = true;
+
+          for (let i = 0; i < targets.length; i += chunkSize) {
+            const chunk = targets.slice(i, i + chunkSize);
+            const headers: Record<string, string> = {
+              'Content-Type': 'application/json',
+            };
+            if (supabaseUser && supabaseAccessToken) {
+              headers.Authorization = `Bearer ${supabaseAccessToken}`;
+            }
+            const res = await fetch('/api/ai/extract-employee-skills', {
+              method: 'POST',
+              credentials: 'include',
+              headers,
+              body: JSON.stringify({
+                employees: chunk.map((e) => ({
+                  id: e.id,
+                  jobTitle: e.jobTitle,
+                  department: e.department,
+                  projectSource: e.projectSource,
+                  projectText: e.projectText,
+                  lastProjectMonthsAgo: e.lastProjectMonthsAgo,
+                })),
+              }),
+            });
+            if (!res.ok) {
+              aiSucceeded = false;
+              break;
+            }
+            const data = (await res.json()) as {
+              results?: Array<{ id: string; extractedSkills: ExtractedSkill[] }>;
+            };
+            if (!data.results) {
+              aiSucceeded = false;
+              break;
+            }
+            for (const r of data.results) {
+              updatedMap.set(r.id, r.extractedSkills);
+            }
+            setExtractionProgress({
+              done: Math.min(i + chunk.length, targets.length),
+              total: targets.length,
+            });
+          }
+
+          if (aiSucceeded && updatedMap.size > 0) {
+            const nowIso = new Date().toISOString();
+            const nextEmployees = employees.map((emp) =>
+              updatedMap.has(emp.id)
+                ? { ...emp, extractedSkills: updatedMap.get(emp.id)!, skillsExtractedAt: nowIso }
+                : emp
+            );
+            setEmployees(nextEmployees);
+            persistLocalWorkspaceState({ employees: nextEmployees });
+            showToast(`Extracted and merged skill aliases for ${targets.length} employees.`);
+            return;
+          }
+        } catch {
+          // Fall back to deterministic extraction below
+        } finally {
+          setExtractingEmployees(false);
+          setExtractionProgress(null);
+        }
+      }
+
       const refreshed = buildDemoEmployees();
       setEmployees(refreshed);
-      persistDemoState({ employees: refreshed });
-      showToast(`Extracted and merged skill aliases for ${refreshed.length} demo employees.`);
+      persistLocalWorkspaceState({ employees: refreshed });
+      showToast(`Extracted and merged skill aliases for ${refreshed.length} employees.`);
       return;
     }
 
@@ -488,12 +1201,14 @@ function ExchangeWorkspace() {
   };
 
   const handleSaveProject = async () => {
-    if ((!user && !isDemoMode) || !userAccount || userAccount.role !== 'Lead') return;
+    if ((!user && !supabaseUser && !githubUser && !isDemoMode) || !userAccount || userAccount.role !== 'Lead') return;
     setSavingProject(true);
     setAiError(null);
     try {
-      if (isDemoMode && !user) {
-        const savedId = activeProjectId || `proj_demo_${Date.now()}`;
+      if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
+        const savedId =
+          activeProjectId ||
+          `proj_${supabaseUser ? 'supa' : githubUser ? 'gh' : 'demo'}_${Date.now()}`;
         const existingIndex = projects.findIndex((p) => p.id === savedId);
         const savedProj: ProjectRequest = {
           id: savedId,
@@ -511,8 +1226,8 @@ function ExchangeWorkspace() {
             : [savedProj, ...projects];
         setActiveProjectId(savedId);
         setProjects(nextProjects);
-        persistDemoState({ projects: nextProjects, activeProjectId: savedId });
-        showToast('Project and required skills saved in Demo workspace.');
+        persistLocalWorkspaceState({ projects: nextProjects, activeProjectId: savedId });
+        showToast('Project and required skills saved.');
         return;
       }
 
@@ -542,10 +1257,10 @@ function ExchangeWorkspace() {
     decision: AssignmentDecision,
     note: string
   ) => {
-    if ((!user && !isDemoMode) || !userAccount || userAccount.role !== 'Lead' || !activeProjectId) return;
+    if ((!user && !supabaseUser && !githubUser && !isDemoMode) || !userAccount || userAccount.role !== 'Lead' || !activeProjectId) return;
     setDecidingEmployeeId(candidate.employee.id);
     try {
-      if (isDemoMode && !user) {
+      if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
         const nextAssignment: ProjectAssignment = {
           id: candidate.employee.id,
           projectId: activeProjectId,
@@ -569,7 +1284,7 @@ function ExchangeWorkspace() {
         const nextMap = { ...demoAssignmentsByProject, [activeProjectId]: nextList };
         setDemoAssignmentsByProject(nextMap);
         setAssignments(nextList);
-        persistDemoState({ assignmentsByProject: nextMap });
+        persistLocalWorkspaceState({ assignmentsByProject: nextMap });
         showToast(`${decision === 'approved' ? 'Approved' : 'Declined'} ${candidate.employee.fullName}.`);
         return;
       }
@@ -604,9 +1319,9 @@ function ExchangeWorkspace() {
     setProjectTitle(proj.title);
     setProjectDescription(proj.description);
     setRequiredSkills(proj.requiredSkills || []);
-    if (isDemoMode && !user) {
+    if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
       setAssignments(demoAssignmentsByProject[proj.id] || []);
-      persistDemoState({ activeProjectId: proj.id });
+      persistLocalWorkspaceState({ activeProjectId: proj.id });
       setActiveTab('match');
       return;
     }
@@ -635,7 +1350,7 @@ function ExchangeWorkspace() {
     updatedAvailabilityStatus?: AvailabilityStatus;
     updatedAvailabilityPct?: number;
   }) => {
-    if ((!user && !isDemoMode) || !userAccount) return;
+    if ((!user && !supabaseUser && !githubUser && !isDemoMode) || !userAccount) return;
     setSubmittingCorrection(true);
     try {
       const canonical = canonicalizeSkillName(input.skillName);
@@ -665,9 +1380,9 @@ function ExchangeWorkspace() {
         ? input.employee.projectText
         : `${input.employee.projectText}\n[Self-correction: ${input.evidenceText}]`.slice(0, 2500);
 
-      if (isDemoMode && !user) {
+      if ((isDemoMode || Boolean(supabaseUser) || Boolean(githubUser)) && !user) {
         const nextCorrection: ProfileCorrection = {
-          id: `corr_demo_${Date.now()}`,
+          id: `corr_${supabaseUser ? 'supa' : githubUser ? 'gh' : 'demo'}_${Date.now()}`,
           orgId: 'nimbus-retail',
           employeeId: input.employee.id,
           employeeName: input.employee.fullName,
@@ -699,7 +1414,7 @@ function ExchangeWorkspace() {
         const nextCorrections = [nextCorrection, ...corrections];
         setEmployees(nextEmployees);
         setCorrections(nextCorrections);
-        persistDemoState({ employees: nextEmployees, corrections: nextCorrections });
+        persistLocalWorkspaceState({ employees: nextEmployees, corrections: nextCorrections });
         return;
       }
 
@@ -777,16 +1492,16 @@ function ExchangeWorkspace() {
       const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const scrollBehavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
 
-      if (!user && !isDemoMode) {
+      if (!user && !supabaseUser && !githubUser && !isDemoMode) {
         if (tab === 'features') {
           setSignInNotice(null);
-          setSignedOutNav('features');
+          setSignedOutSection('features');
           document.getElementById('features')?.scrollIntoView({ behavior: scrollBehavior, block: 'start' });
           return;
         }
-        setSignedOutNav('match');
+        setSignedOutSection('overview');
         if (tab !== 'match') {
-          setSignInNotice('Sign in with Google or try the Demo Account to open Skill Gaps, Employees, or My Profile.');
+          setSignInNotice('Sign in or try the Instant Demo to open Skill Gaps, Employees, or My Profile.');
         } else {
           setSignInNotice(null);
         }
@@ -808,7 +1523,7 @@ function ExchangeWorkspace() {
         }
       }, 40);
     },
-    [user, isDemoMode]
+    [user, supabaseUser, githubUser, isDemoMode]
   );
 
   if (!authReady) {
@@ -822,7 +1537,8 @@ function ExchangeWorkspace() {
     );
   }
 
-  const isWorkspaceActive = Boolean(user) || isDemoMode;
+  const isWorkspaceActive =
+    Boolean(user) || Boolean(supabaseUser) || Boolean(githubUser) || isDemoMode;
 
   return (
     <div className="min-h-screen page-gradient-bg">
@@ -834,27 +1550,13 @@ function ExchangeWorkspace() {
             <>
               <HeaderNav
                 signedIn={false}
-                activeTab={signedOutNav}
-                onSelectTab={(tab) => {
-                  const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                  const scrollBehavior: ScrollBehavior = reduceMotion ? 'auto' : 'smooth';
-                  if (tab === 'features') {
-                    setSignInNotice(null);
-                    setSignedOutNav('features');
-                    document.getElementById('features')?.scrollIntoView({ behavior: scrollBehavior, block: 'start' });
-                    return;
-                  }
-                  setSignedOutNav('match');
-                  if (tab !== 'match') {
-                    setSignInNotice('Sign in with Google or try the Demo Account to open Skill Gaps, Employees, or My Profile.');
-                  } else {
-                    setSignInNotice(null);
-                  }
-                  window.scrollTo({ top: 0, behavior: scrollBehavior });
-                }}
-                onNewProject={handleSignIn}
-                onSignIn={handleSignIn}
-                authLoading={authLoading}
+                activeTab="match"
+                activeSignedOutSection={signedOutSection}
+                onSelectSignedOutSection={handleScrollToSignedOutSection}
+                onSelectTab={() => handleScrollToSignedOutSection('overview', 'auth-card')}
+                onNewProject={handleFocusSignIn}
+                onSignIn={handleFocusSignIn}
+                authLoading={anyAuthLoading}
                 userDisplayName=""
                 userEmail=""
                 role="Lead"
@@ -868,70 +1570,297 @@ function ExchangeWorkspace() {
                 savingRole={false}
               />
 
-              <main className="mx-auto w-full max-w-[1100px] px-4 pt-12 pb-16 sm:px-6 sm:pt-16">
+              <main className="mx-auto w-full max-w-[1100px] px-4 pt-10 pb-12 sm:px-6 sm:pt-14">
                 <section
+                  id="auth-card"
                   aria-labelledby="signin-heading"
-                  className="card-top-accent w-full scroll-mt-28 rounded-2xl border border-[#E2E8F0] p-6 text-[#0F172A] shadow-[0_4px_0_#CBD5E1,0_10px_26px_rgba(15,23,42,0.1),0_24px_46px_rgba(15,23,42,0.06)] sm:p-10 reveal-section reveal-section-visible"
+                  className="card-top-accent w-full scroll-mt-28 rounded-2xl border border-[#E2E8F0] p-6 text-[#0F172A] shadow-[0_4px_0_#CBD5E1,0_10px_26px_rgba(15,23,42,0.1),0_24px_46px_rgba(15,23,42,0.06)] sm:p-10"
                 >
-                  <div className="mx-auto max-w-2xl text-center">
-                    <p className="mb-3 text-sm font-bold uppercase tracking-[0.16em] text-[#4F46E5]">
-                      Internal mobility workspace
-                    </p>
-                    <h1
-                      id="signin-heading"
-                      className="heading-gradient-accent text-3xl font-bold tracking-[-0.03em] sm:text-4xl"
-                    >
-                      Discover hidden skills inside your company before hiring outside.
-                    </h1>
-                    <p className="mt-4 text-base leading-7 text-[#475569] sm:text-lg">
-                      Sign in with Google for live AI &amp; cloud storage, or launch the instant Demo Account to explore every feature right away.
-                    </p>
-                  </div>
+                  <div className="grid grid-cols-1 gap-8 lg:grid-cols-12 lg:items-start">
+                    {/* Left Hero Column: Proposition + Interactive Actions + Editorial Visual */}
+                    <div className="space-y-6 lg:col-span-7">
+                      <div className="space-y-4">
+                        <p className="text-sm font-semibold text-[#4F46E5]">
+                          Internal mobility workspace · Nimbus Retail Exchange
+                        </p>
+                        <h1
+                          id="signin-heading"
+                          className="heading-gradient-accent text-[clamp(2rem,3.6vw,3.1rem)] font-bold leading-[1.12] tracking-[-0.03em] text-balance"
+                        >
+                          Discover hidden skills inside your company before hiring outside.
+                        </h1>
+                        <p className="max-w-2xl text-base leading-7 text-[#475569] sm:text-lg">
+                          Turn Confluence, Jira, and repository project notes into quote-backed skill evidence, uncover builders outside engineering titles, and approve rosters with full transparency.
+                        </p>
+                      </div>
 
-                  <div className="mt-8 flex flex-col items-center gap-3">
-                    <div className="flex flex-wrap items-center justify-center gap-4">
-                      <button
-                        type="button"
-                        disabled={authLoading}
-                        onClick={handleSignIn}
-                        className="min-h-11 rounded-xl bg-gradient-to-r from-[#4F46E5] to-[#7C3AED] px-7 text-base font-semibold text-white shadow-[0_6px_0_#3730A3,0_10px_18px_rgba(79,70,229,0.25)] transition-all duration-200 hover:-translate-y-0.5 hover:from-[#4338CA] hover:to-[#6D28D9] hover:shadow-[0_8px_0_#3730A3,0_14px_22px_rgba(79,70,229,0.28)] active:translate-y-[6px] active:shadow-[0_0_0_#3730A3,0_2px_5px_rgba(79,70,229,0.18)] disabled:cursor-wait disabled:opacity-75 disabled:hover:translate-y-0 focus-visible:outline-[#4F46E5] inline-flex items-center gap-2"
-                      >
-                        {authLoading ? (
-                          <Loader2 className="h-5 w-5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-                        ) : (
-                          <ArrowRight className="h-5 w-5" aria-hidden="true" />
-                        )}
-                        Sign in with Google to Start
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDemoSignIn('Lead')}
-                        className="min-h-11 rounded-xl border border-indigo-200 bg-white px-6 text-base font-semibold text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_16px_rgba(79,70,229,0.12)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#EEF2FF] hover:shadow-[0_6px_0_#C7D2FE,0_12px_20px_rgba(79,70,229,0.16)] active:translate-y-[4px] active:shadow-none focus-visible:outline-[#4F46E5] inline-flex items-center gap-2"
-                      >
-                        <UserCheck className="h-5 w-5" aria-hidden="true" />
-                        Try Demo Account
-                      </button>
-                      <LiquidButton
-                        type="button"
-                        size="lg"
-                        className="text-base font-semibold text-[#4F46E5]"
-                        onClick={() => {
-                          const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
-                          setSignInNotice(null);
-                          setSignedOutNav('features');
-                          document.getElementById('features')?.scrollIntoView({
-                            behavior: reduceMotion ? 'auto' : 'smooth',
-                            block: 'start',
-                          });
-                        }}
-                      >
-                        Explore features
-                        <ArrowDown className="h-4 w-4" aria-hidden="true" />
-                      </LiquidButton>
+                      <div className="flex flex-wrap items-center gap-3">
+                        <button
+                          type="button"
+                          disabled={anyAuthLoading}
+                          onClick={() => handleDemoSignIn('Lead')}
+                          className="min-h-11 rounded-xl bg-[#4F46E5] px-5 text-sm font-semibold text-white shadow-[0_4px_0_#3730A3] transition-transform duration-150 hover:-translate-y-0.5 hover:bg-[#4338CA] active:translate-y-[2px] disabled:opacity-70 focus-visible:outline-[#4F46E5] inline-flex items-center gap-2 whitespace-nowrap"
+                        >
+                          <UserCheck className="h-4 w-4 shrink-0" aria-hidden="true" />
+                          Try Instant Demo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSelectLandingAuthMode('signup')}
+                          className="min-h-11 rounded-xl border border-[#CBD5E1] bg-white px-5 text-sm font-semibold text-[#0F172A] transition-colors hover:bg-slate-50 focus-visible:outline-[#4F46E5] whitespace-nowrap"
+                        >
+                          Sign Up Free
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleScrollToSignedOutSection('workflow', 'workflow')}
+                          className="min-h-11 rounded-xl px-3 text-sm font-semibold text-[#4F46E5] hover:underline focus-visible:outline-[#4F46E5] inline-flex items-center gap-1.5 whitespace-nowrap"
+                        >
+                          See how it works
+                          <ArrowRight className="h-4 w-4 shrink-0" aria-hidden="true" />
+                        </button>
+                      </div>
+
+                      <div className="relative aspect-video w-full overflow-hidden rounded-xl border border-[#E2E8F0] bg-gradient-to-br from-[#EEF2FF] via-white to-[#F5F3FF]">
+                        <img
+                          src="/src/assets/images/talent_showcase_operations_1797099575662.jpg"
+                          alt="Retail operations and data analytics team reviewing demand-forecasting and store replenishment skills together"
+                          referrerPolicy="no-referrer"
+                          className="h-full w-full object-cover"
+                        />
+                        <div className="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-slate-950/85 via-slate-950/45 to-transparent p-4 text-white">
+                          <p className="text-xs font-semibold text-indigo-200">
+                            Deterministic 60 / 20 / 20 matching · Human-approved rosters
+                          </p>
+                          <p className="mt-0.5 text-sm font-semibold">
+                            Compare Store Ops, Merchandising, Data, and Engineering builders side by side.
+                          </p>
+                        </div>
+                      </div>
                     </div>
-                    <span className="text-sm text-[#475569]">
-                      Demo Account starts as Project Lead with 60 fictional employees preloaded — switch to Employee anytime in the header menu.
-                    </span>
+
+                    {/* Right Hero Column: Preserved Sign In / Sign Up / OAuth / Demo Card */}
+                    <div className="lg:col-span-5">
+                      <div className="w-full rounded-2xl border border-[#E2E8F0] bg-white p-6 shadow-[0_2px_0_#E2E8F0,0_12px_28px_rgba(15,23,42,0.06)]">
+                        <div
+                          role="tablist"
+                          aria-label="Authentication mode"
+                          className="grid grid-cols-2 gap-1.5 rounded-xl bg-slate-100 p-1"
+                        >
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={authMode === 'signin'}
+                            onClick={() => handleSwitchAuthMode('signin')}
+                            className={`rounded-lg py-2 text-sm font-semibold transition-all ${
+                              authMode === 'signin'
+                                ? 'bg-white text-[#4F46E5] shadow-xs'
+                                : 'text-[#475569] hover:text-[#0F172A]'
+                            }`}
+                          >
+                            Sign In
+                          </button>
+                          <button
+                            type="button"
+                            role="tab"
+                            aria-selected={authMode === 'signup'}
+                            onClick={() => handleSwitchAuthMode('signup')}
+                            className={`rounded-lg py-2 text-sm font-semibold transition-all ${
+                              authMode === 'signup'
+                                ? 'bg-white text-[#4F46E5] shadow-xs'
+                                : 'text-[#475569] hover:text-[#0F172A]'
+                            }`}
+                          >
+                            Sign Up
+                          </button>
+                        </div>
+
+                        {authError && (
+                          <div
+                            role="alert"
+                            className="mt-4 flex items-start gap-2.5 rounded-xl border border-[#FECDD3] bg-[#FFE4E6] px-4 py-3 text-sm font-medium text-[#9F1239]"
+                          >
+                            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#9F1239]" aria-hidden="true" />
+                            <span className="leading-5 text-[#9F1239]">{authError}</span>
+                          </div>
+                        )}
+
+                        {authInfo && !authError && (
+                          <div
+                            role="status"
+                            className="mt-4 rounded-xl border border-indigo-200 bg-[#EEF2FF] px-4 py-3 text-sm font-medium text-[#0F172A]"
+                          >
+                            {authInfo}
+                          </div>
+                        )}
+
+                        <form onSubmit={handleSupabaseAuthSubmit} className="mt-5 space-y-4" noValidate>
+                          {authMode === 'signup' && (
+                            <div className="space-y-1.5">
+                              <label
+                                htmlFor="auth-fullname"
+                                className="block text-sm font-semibold text-[#0F172A]"
+                              >
+                                Full Name <span className="font-normal text-[#64748B]">(optional)</span>
+                              </label>
+                              <input
+                                id="auth-fullname"
+                                type="text"
+                                autoComplete="name"
+                                value={fullNameInput}
+                                onChange={(e) => setFullNameInput(e.target.value)}
+                                placeholder="Alex Morgan"
+                                className="min-h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#4F46E5] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20"
+                              />
+                            </div>
+                          )}
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="auth-email"
+                              className="block text-sm font-semibold text-[#0F172A]"
+                            >
+                              Email
+                            </label>
+                            <input
+                              id="auth-email"
+                              type="email"
+                              required
+                              autoComplete="email"
+                              value={emailInput}
+                              onChange={(e) => setEmailInput(e.target.value)}
+                              placeholder="you@company.com"
+                              className="min-h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#4F46E5] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20"
+                            />
+                          </div>
+
+                          <div className="space-y-1.5">
+                            <label
+                              htmlFor="auth-password"
+                              className="block text-sm font-semibold text-[#0F172A]"
+                            >
+                              Password
+                            </label>
+                            <input
+                              id="auth-password"
+                              type="password"
+                              required
+                              autoComplete={authMode === 'signin' ? 'current-password' : 'new-password'}
+                              value={passwordInput}
+                              onChange={(e) => setPasswordInput(e.target.value)}
+                              placeholder={authMode === 'signup' ? 'At least 6 characters' : 'Enter your password'}
+                              className="min-h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-3.5 text-sm text-[#0F172A] placeholder:text-[#94A3B8] focus:border-[#4F46E5] focus:outline-none focus:ring-2 focus:ring-[#4F46E5]/20"
+                            />
+                          </div>
+
+                          <button
+                            type="submit"
+                            disabled={anyAuthLoading}
+                            className="min-h-11 w-full rounded-xl bg-[#4F46E5] px-5 text-base font-semibold text-[#FFFFFF] shadow-[0_4px_0_#3730A3,0_8px_16px_rgba(79,70,229,0.22)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#4338CA] active:translate-y-[4px] active:shadow-none disabled:cursor-wait disabled:opacity-75 disabled:hover:translate-y-0 focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-2"
+                          >
+                            {authLoading && (
+                              <Loader2 className="h-4 w-4 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+                            )}
+                            {authMode === 'signin'
+                              ? authLoading
+                                ? 'Signing In...'
+                                : 'Sign In'
+                              : authLoading
+                                ? 'Creating Account...'
+                                : 'Sign Up'}
+                          </button>
+                        </form>
+
+                        <div className="mt-4 text-center text-sm text-[#475569]">
+                          {authMode === 'signin' ? (
+                            <>
+                              Don&apos;t have an account?{' '}
+                              <button
+                                type="button"
+                                onClick={() => handleSwitchAuthMode('signup')}
+                                className="font-semibold text-[#4F46E5] hover:underline focus-visible:outline-[#4F46E5]"
+                              >
+                                Sign Up
+                              </button>
+                            </>
+                          ) : (
+                            <>
+                              Already have an account?{' '}
+                              <button
+                                type="button"
+                                onClick={() => handleSwitchAuthMode('signin')}
+                                className="font-semibold text-[#4F46E5] hover:underline focus-visible:outline-[#4F46E5]"
+                              >
+                                Sign In
+                              </button>
+                            </>
+                          )}
+                        </div>
+
+                        <div className="my-5 flex items-center gap-3">
+                          <div className="h-px flex-1 bg-[#E2E8F0]" />
+                          <span className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+                            or continue with
+                          </span>
+                          <div className="h-px flex-1 bg-[#E2E8F0]" />
+                        </div>
+
+                        <div className="space-y-2.5">
+                          <button
+                            type="button"
+                            disabled={anyAuthLoading}
+                            onClick={handleGoogleAuth}
+                            className="min-h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-[0_4px_0_#CBD5E1] active:translate-y-[2px] active:shadow-none disabled:cursor-wait disabled:opacity-70 focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-2.5"
+                          >
+                            {oauthProviderLoading === 'google' ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-[#4F46E5] motion-reduce:animate-none" aria-hidden="true" />
+                            ) : (
+                              <GoogleMark />
+                            )}
+                            {oauthProviderLoading === 'google'
+                              ? 'Connecting to Google...'
+                              : `${authMode === 'signin' ? 'Sign in' : 'Sign up'} with Google`}
+                          </button>
+
+                          <button
+                            type="button"
+                            disabled={anyAuthLoading}
+                            onClick={handleGitHubAuth}
+                            className="min-h-11 w-full rounded-xl border border-[#CBD5E1] bg-white px-4 text-sm font-semibold text-[#0F172A] shadow-[0_2px_0_#E2E8F0] transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-[0_4px_0_#CBD5E1] active:translate-y-[2px] active:shadow-none disabled:cursor-wait disabled:opacity-70 focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-2.5"
+                          >
+                            {oauthProviderLoading === 'github' ? (
+                              <Loader2 className="h-4 w-4 animate-spin text-[#0F172A] motion-reduce:animate-none" aria-hidden="true" />
+                            ) : (
+                              <GitHubMark />
+                            )}
+                            {oauthProviderLoading === 'github'
+                              ? 'Connecting to GitHub...'
+                              : `${authMode === 'signin' ? 'Sign in' : 'Sign up'} with GitHub`}
+                          </button>
+                        </div>
+
+                        <div className="my-5 flex items-center gap-3">
+                          <div className="h-px flex-1 bg-[#E2E8F0]" />
+                          <span className="text-xs font-semibold uppercase tracking-wider text-[#64748B]">
+                            or
+                          </span>
+                          <div className="h-px flex-1 bg-[#E2E8F0]" />
+                        </div>
+
+                        <button
+                          type="button"
+                          disabled={anyAuthLoading}
+                          onClick={() => handleDemoSignIn('Lead')}
+                          className="min-h-11 w-full rounded-xl border border-indigo-200 bg-white px-5 text-base font-semibold text-[#4F46E5] shadow-[0_4px_0_#C7D2FE,0_8px_16px_rgba(79,70,229,0.12)] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#EEF2FF] hover:shadow-[0_6px_0_#C7D2FE,0_12px_20px_rgba(79,70,229,0.16)] active:translate-y-[4px] active:shadow-none disabled:opacity-70 focus-visible:outline-[#4F46E5] inline-flex items-center justify-center gap-2"
+                        >
+                          <UserCheck className="h-5 w-5" aria-hidden="true" />
+                          Try Instant Demo
+                        </button>
+                        <p className="mt-3 text-center text-xs text-[#64748B]">
+                          Starts as Project Lead with 60 fictional employees preloaded — switch to Employee anytime.
+                        </p>
+                      </div>
+                    </div>
                   </div>
 
                   {signInNotice && !authError && (
@@ -945,74 +1874,63 @@ function ExchangeWorkspace() {
                         onClick={() => handleDemoSignIn('Lead')}
                         className="shrink-0 rounded-lg bg-[#4F46E5] px-4 py-1.5 text-sm font-semibold text-white hover:bg-[#4338CA] focus-visible:outline-[#4F46E5]"
                       >
-                        Launch Demo Account
+                        Try Instant Demo
                       </button>
                     </div>
                   )}
 
-                  {authError && (
-                    <div
-                      role="alert"
-                      className="mt-6 space-y-3 rounded-xl border border-[#FECDD3] bg-[#FFE4E6] p-5 text-base text-[#9F1239]"
-                    >
-                      <div className="flex items-start gap-3">
-                        <AlertCircle className="mt-0.5 h-5 w-5 shrink-0 text-[#9F1239]" aria-hidden="true" />
-                        <div className="space-y-1">
-                          <p className="font-bold text-[#9F1239]">Google sign-in did not complete</p>
-                          <p className="text-sm leading-6 text-[#9F1239]">{authError}</p>
-                        </div>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-3">
-                        <button
-                          type="button"
-                          disabled={authLoading}
-                          onClick={handleSignIn}
-                          className="min-h-11 rounded-xl border border-slate-300 bg-white px-5 text-base font-semibold text-[#0F172A] shadow-[0_3px_0_#CBD5E1] transition-all duration-200 hover:-translate-y-0.5 hover:bg-slate-50 hover:shadow-[0_5px_0_#CBD5E1,0_9px_16px_rgba(15,23,42,0.1)] active:translate-y-[3px] active:shadow-none focus-visible:outline-[#4F46E5] inline-flex items-center gap-2"
-                        >
-                          <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                          Try again
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleDemoSignIn('Lead')}
-                          className="min-h-11 rounded-xl bg-[#4F46E5] px-5 text-base font-semibold text-white shadow-[0_3px_0_#3730A3] transition-all duration-200 hover:-translate-y-0.5 hover:bg-[#4338CA] active:translate-y-[3px] active:shadow-none focus-visible:outline-[#4F46E5] inline-flex items-center gap-2"
-                        >
-                          <UserCheck className="h-4 w-4" aria-hidden="true" />
-                          Explore Demo Account instead
-                        </button>
-                      </div>
-                    </div>
-                  )}
-
-                  <div className="mt-8 grid grid-cols-1 gap-5 border-t border-[#E2E8F0] pt-6 text-base text-[#0F172A] sm:grid-cols-3">
+                  {/* Full-Width 4-Column Key Metrics Strip */}
+                  <dl className="mt-8 grid grid-cols-1 gap-5 border-t border-[#E2E8F0] pt-6 text-[#0F172A] sm:grid-cols-2 lg:grid-cols-4 tabular-nums">
                     <div>
-                      <p className="font-bold text-[#0F172A]">Deterministic ranking</p>
-                      <p className="mt-1 text-sm text-[#4F46E5] font-semibold">
-                        60% evidence · 20% recency · 20% availability
-                      </p>
+                      <dt className="text-xs font-semibold text-[#64748B]">
+                        Preloaded talent index
+                      </dt>
+                      <dd className="mt-1 text-2xl font-bold text-[#0F172A]">
+                        60 employees
+                      </dd>
                     </div>
                     <div>
-                      <p className="font-bold text-[#0F172A]">Hidden talent</p>
-                      <p className="mt-1 text-sm text-[#475569]">
-                        Finds skills beyond job titles using project logs.
-                      </p>
+                      <dt className="text-xs font-semibold text-[#64748B]">
+                        Deterministic ranking formula
+                      </dt>
+                      <dd className="mt-1 text-2xl font-bold text-[#4F46E5]">
+                        60 / 20 / 20
+                      </dd>
                     </div>
                     <div>
-                      <p className="font-bold text-[#0F172A]">Human decision</p>
-                      <p className="mt-1 text-sm text-[#475569]">
-                        System recommends; Leads approve or decline.
-                      </p>
+                      <dt className="text-xs font-semibold text-[#64748B]">
+                        Skill evidence coverage
+                      </dt>
+                      <dd className="mt-1 text-2xl font-bold text-[#0F766E]">
+                        100% quote-backed
+                      </dd>
                     </div>
-                  </div>
+                    <div>
+                      <dt className="text-xs font-semibold text-[#64748B]">
+                        Assignment governance
+                      </dt>
+                      <dd className="mt-1 text-2xl font-bold text-[#0F172A]">
+                        Human Lead sign-off
+                      </dd>
+                    </div>
+                  </dl>
                 </section>
               </main>
 
-              <FeaturesSection />
+              <LandingSections
+                onSelectAuthMode={handleSelectLandingAuthMode}
+                onDemoSignIn={() => handleDemoSignIn('Lead')}
+              />
+
+              <FeaturesSection
+                onDemoSignIn={() => handleDemoSignIn('Lead')}
+                onSelectAuthMode={handleSelectLandingAuthMode}
+              />
             </>
           ) : (
             <>
               <HeaderNav
-                isDemoMode={isDemoMode && !user}
+                isDemoMode={isDemoMode && !user && !supabaseUser && !githubUser}
                 activeTab={activeTab}
                 onSelectTab={(tab) => {
                   if (tab === 'profile') setViewedEmployeeId(null);
@@ -1022,10 +1940,28 @@ function ExchangeWorkspace() {
                   }
                 }}
                 onNewProject={handleCreateNewProject}
-                onSignIn={handleSignIn}
-                authLoading={authLoading}
-                userDisplayName={userAccount?.displayName || user?.displayName || 'Demo Account'}
-                userEmail={user?.email || (isDemoMode ? 'demo@nimbus-retail.example' : '')}
+                onSignIn={async () => {
+                  await handleSignOut();
+                  handleFocusSignIn();
+                }}
+                authLoading={anyAuthLoading}
+                userDisplayName={
+                  userAccount?.displayName ||
+                  user?.displayName ||
+                  (typeof supabaseUser?.user_metadata?.full_name === 'string'
+                    ? supabaseUser.user_metadata.full_name
+                    : '') ||
+                  supabaseUser?.email?.split('@')[0] ||
+                  githubUser?.name ||
+                  githubUser?.login ||
+                  'Demo Account'
+                }
+                userEmail={
+                  user?.email ||
+                  supabaseUser?.email ||
+                  githubUser?.email ||
+                  (isDemoMode ? 'demo@nimbus-retail.example' : '')
+                }
                 role={userAccount?.role || 'Lead'}
                 linkedEmployeeId={userAccount?.linkedEmployeeId || 'emp_001'}
                 employees={employees}
