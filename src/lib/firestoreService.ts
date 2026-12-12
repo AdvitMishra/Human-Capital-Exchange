@@ -10,6 +10,7 @@ import {
   updateDoc,
   where,
   writeBatch,
+  type Firestore,
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
 import { NIMBUS_RETAIL_EMPLOYEES } from '../data/nimbusEmployees';
@@ -26,13 +27,20 @@ import type {
   UserRole,
 } from '../types/exchange';
 
+function requireDb(): Firestore {
+  if (!db) {
+    throw new Error('Cloud Firestore is not configured for this deployment.');
+  }
+  return db;
+}
+
 export async function getOrCreateUserAccount(
   uid: string,
   displayName: string
 ): Promise<UserAccount> {
   const path = `users/${uid}`;
   try {
-    const ref = doc(db, 'users', uid);
+    const ref = doc(requireDb(), 'users', uid);
     const snap = await getDoc(ref);
     if (snap.exists()) {
       return snap.data() as UserAccount;
@@ -62,7 +70,7 @@ export async function updateUserRoleAndLink(
 ): Promise<void> {
   const path = `users/${uid}`;
   try {
-    const ref = doc(db, 'users', uid);
+    const ref = doc(requireDb(), 'users', uid);
     await updateDoc(ref, {
       displayName: (displayName || 'Nimbus Member').slice(0, 120),
       role,
@@ -77,7 +85,7 @@ export async function updateUserRoleAndLink(
 export async function checkSeedStatus(): Promise<boolean> {
   const path = 'meta/seedStatus';
   try {
-    const snap = await getDoc(doc(db, 'meta', 'seedStatus'));
+    const snap = await getDoc(doc(requireDb(), 'meta', 'seedStatus'));
     return snap.exists() && snap.data()?.seeded === true;
   } catch (err) {
     handleFirestoreError(err, OperationType.GET, path);
@@ -90,9 +98,10 @@ export async function seedNimbusEmployeesOnce(uid: string): Promise<void> {
     const alreadySeeded = await checkSeedStatus();
     if (alreadySeeded) return;
 
-    const batch = writeBatch(db);
+    const database = requireDb();
+    const batch = writeBatch(database);
     for (const emp of NIMBUS_RETAIL_EMPLOYEES) {
-      const empRef = doc(db, 'employees', emp.id);
+      const empRef = doc(database, 'employees', emp.id);
       batch.set(empRef, {
         orgId: 'nimbus-retail',
         employeeCode: emp.employeeCode,
@@ -111,7 +120,7 @@ export async function seedNimbusEmployeesOnce(uid: string): Promise<void> {
       });
     }
 
-    batch.set(doc(db, 'meta', 'seedStatus'), {
+    batch.set(doc(database, 'meta', 'seedStatus'), {
       orgId: 'nimbus-retail',
       seeded: true,
       count: NIMBUS_RETAIL_EMPLOYEES.length,
@@ -129,7 +138,7 @@ export async function fetchEmployees(): Promise<EmployeeProfile[]> {
   const path = 'employees';
   try {
     const q = query(
-      collection(db, 'employees'),
+      collection(requireDb(), 'employees'),
       where('orgId', '==', 'nimbus-retail'),
       limit(100)
     );
@@ -150,10 +159,11 @@ export async function saveExtractedSkillsBatch(
 ): Promise<void> {
   const path = 'employees';
   try {
-    const batch = writeBatch(db);
+    const database = requireDb();
+    const batch = writeBatch(database);
     const timestampIso = new Date().toISOString();
     for (const item of updates) {
-      batch.update(doc(db, 'employees', item.id), {
+      batch.update(doc(database, 'employees', item.id), {
         extractedSkills: item.extractedSkills.slice(0, 20),
         skillsExtractedAt: timestampIso,
         updatedAt: serverTimestamp(),
@@ -169,7 +179,7 @@ export async function fetchProjects(): Promise<ProjectRequest[]> {
   const path = 'projects';
   try {
     const q = query(
-      collection(db, 'projects'),
+      collection(requireDb(), 'projects'),
       where('orgId', '==', 'nimbus-retail'),
       limit(30)
     );
@@ -197,7 +207,7 @@ export async function saveProjectToFirestore(params: {
   const id = params.projectId || `proj_${Date.now()}`;
   const path = `projects/${id}`;
   try {
-    const ref = doc(db, 'projects', id);
+    const ref = doc(requireDb(), 'projects', id);
     if (params.projectId) {
       await updateDoc(ref, {
         title: params.title.trim().slice(0, 160),
@@ -229,7 +239,7 @@ export async function fetchProjectAssignments(projectId: string): Promise<Projec
   const path = `projects/${projectId}/assignments`;
   try {
     const q = query(
-      collection(db, 'projects', projectId, 'assignments'),
+      collection(requireDb(), 'projects', projectId, 'assignments'),
       where('projectId', '==', projectId),
       limit(60)
     );
@@ -259,7 +269,7 @@ export async function saveAssignmentDecision(params: {
 }): Promise<void> {
   const path = `projects/${params.projectId}/assignments/${params.employeeId}`;
   try {
-    const ref = doc(db, 'projects', params.projectId, 'assignments', params.employeeId);
+    const ref = doc(requireDb(), 'projects', params.projectId, 'assignments', params.employeeId);
     const existing = await getDoc(ref);
     const payload = {
       projectId: params.projectId,
@@ -293,10 +303,11 @@ export async function saveAssignmentDecision(params: {
 export async function fetchCorrections(role: UserRole, uid: string): Promise<ProfileCorrection[]> {
   const path = 'corrections';
   try {
+    const database = requireDb();
     const q =
       role === 'Lead'
-        ? query(collection(db, 'corrections'), where('orgId', '==', 'nimbus-retail'), limit(50))
-        : query(collection(db, 'corrections'), where('submittedByUid', '==', uid), limit(50));
+        ? query(collection(database, 'corrections'), where('orgId', '==', 'nimbus-retail'), limit(50))
+        : query(collection(database, 'corrections'), where('submittedByUid', '==', uid), limit(50));
     const snap = await getDocs(q);
     return snap.docs
       .map((d) => ({
@@ -326,8 +337,9 @@ export async function submitEmployeeSelfCorrection(params: {
   const correctionId = `corr_${Date.now()}`;
   const path = `corrections/${correctionId}`;
   try {
-    const batch = writeBatch(db);
-    batch.set(doc(db, 'corrections', correctionId), {
+    const database = requireDb();
+    const batch = writeBatch(database);
+    batch.set(doc(database, 'corrections', correctionId), {
       orgId: 'nimbus-retail',
       employeeId: params.employee.id,
       employeeName: params.employee.fullName.slice(0, 120),
@@ -344,7 +356,7 @@ export async function submitEmployeeSelfCorrection(params: {
       updatedAt: serverTimestamp(),
     });
 
-    batch.update(doc(db, 'employees', params.employee.id), {
+    batch.update(doc(database, 'employees', params.employee.id), {
       extractedSkills: params.updatedExtractedSkills.slice(0, 20),
       skillsExtractedAt: new Date().toISOString(),
       projectText: params.updatedProjectText.slice(0, 2500),

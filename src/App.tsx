@@ -139,6 +139,10 @@ function ExchangeWorkspace() {
   );
 
   useEffect(() => {
+    if (!auth) {
+      setAuthReady(true);
+      return;
+    }
     const unsub = onAuthStateChanged(auth, (firebaseUser) => {
       setUser(firebaseUser);
       if (firebaseUser) {
@@ -264,7 +268,7 @@ function ExchangeWorkspace() {
   };
 
   const handleSignOut = async () => {
-    if (user) {
+    if (user && auth) {
       await signOut(auth);
     }
     setIsDemoMode(false);

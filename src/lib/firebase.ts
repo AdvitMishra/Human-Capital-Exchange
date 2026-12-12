@@ -1,11 +1,12 @@
-import { initializeApp } from 'firebase/app';
+import { getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
   browserPopupRedirectResolver,
   getAuth,
   GoogleAuthProvider,
   signInWithPopup,
+  type Auth,
 } from 'firebase/auth';
-import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
+import { doc, getDocFromServer, getFirestore, type Firestore } from 'firebase/firestore';
 
 interface FirebaseClientConfig {
   projectId?: string;
@@ -22,7 +23,8 @@ const configModules = import.meta.glob<{ default?: FirebaseClientConfig }>(
   { eager: true }
 );
 const rawModule = configModules['/firebase-applet-config.json'];
-const fileConfig: FirebaseClientConfig = rawModule?.default ?? (rawModule as FirebaseClientConfig) ?? {};
+const fileConfig: FirebaseClientConfig =
+  rawModule?.default ?? (rawModule as FirebaseClientConfig) ?? {};
 
 const firebaseConfig = {
   apiKey: import.meta.env.VITE_FIREBASE_API_KEY || fileConfig.apiKey || '',
@@ -36,13 +38,35 @@ const firebaseConfig = {
     import.meta.env.VITE_FIREBASE_DATABASE_ID || fileConfig.firestoreDatabaseId || '(default)',
 };
 
-const app = initializeApp(firebaseConfig);
-export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
-export const auth = getAuth(app);
+export const isFirebaseConfigured = Boolean(firebaseConfig.apiKey && firebaseConfig.projectId);
+
+let app: FirebaseApp | null = null;
+let dbInstance: Firestore | null = null;
+let authInstance: Auth | null = null;
+
+if (isFirebaseConfigured) {
+  try {
+    app = getApps().length > 0 ? getApps()[0] : initializeApp(firebaseConfig);
+    dbInstance = getFirestore(app, firebaseConfig.firestoreDatabaseId);
+    authInstance = getAuth(app);
+  } catch (err) {
+    console.error('Firebase initialization failed:', err);
+  }
+}
+
+export const db = dbInstance;
+export const auth = authInstance;
 export const googleProvider = new GoogleAuthProvider();
 googleProvider.setCustomParameters({ prompt: 'select_account' });
 
 export function signInWithGoogle() {
+  if (!auth) {
+    return Promise.reject(
+      new Error(
+        'Google Sign-In is not configured for this deployment yet. Add your VITE_FIREBASE_* environment variables in Vercel or use the Demo Account below.'
+      )
+    );
+  }
   return signInWithPopup(auth, googleProvider, browserPopupRedirectResolver);
 }
 
@@ -77,16 +101,17 @@ export function handleFirestoreError(
   operationType: OperationType,
   path: string | null
 ): never {
+  const currentUser = auth?.currentUser;
   const errInfo: FirestoreErrorInfo = {
     error: error instanceof Error ? error.message : String(error),
     authInfo: {
-      userId: auth.currentUser?.uid,
-      email: auth.currentUser?.email,
-      emailVerified: auth.currentUser?.emailVerified,
-      isAnonymous: auth.currentUser?.isAnonymous,
-      tenantId: auth.currentUser?.tenantId,
+      userId: currentUser?.uid,
+      email: currentUser?.email,
+      emailVerified: currentUser?.emailVerified,
+      isAnonymous: currentUser?.isAnonymous,
+      tenantId: currentUser?.tenantId,
       providerInfo:
-        auth.currentUser?.providerData?.map((provider) => ({
+        currentUser?.providerData?.map((provider) => ({
           providerId: provider.providerId,
           email: provider.email,
         })) || [],
@@ -99,7 +124,7 @@ export function handleFirestoreError(
 }
 
 export async function testConnection(): Promise<void> {
-  if (!firebaseConfig.apiKey || !firebaseConfig.projectId) {
+  if (!isFirebaseConfigured || !db) {
     return;
   }
   try {
