@@ -1,4 +1,4 @@
-import 'dotenv/config';
+import dotenv from 'dotenv';
 import express from 'express';
 import fs from 'fs';
 import path from 'path';
@@ -6,12 +6,15 @@ import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
 import { canonicalizeSkillName, mergeSkillAliases } from './src/lib/skillAliases.ts';
 
+dotenv.config({ path: '.env.local' });
+dotenv.config();
+
 const PORT = 3000;
 const MODEL_NAME = 'gemini-4-hydrogen';
 
 const firebaseConfigPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-let firebaseApiKey = '';
-if (fs.existsSync(firebaseConfigPath)) {
+let firebaseApiKey = process.env.FIREBASE_API_KEY || process.env.VITE_FIREBASE_API_KEY || '';
+if (!firebaseApiKey && fs.existsSync(firebaseConfigPath)) {
   try {
     const parsed = JSON.parse(fs.readFileSync(firebaseConfigPath, 'utf-8'));
     firebaseApiKey = parsed.apiKey || '';

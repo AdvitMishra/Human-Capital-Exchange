@@ -4,5 +4,22 @@ dist/
 coverage/
 .DS_Store
 *.log
-.env*
+
+# Environment & API keys
+.env
+.env.*
 !.env.example
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*serviceAccount*.json
+*service-account*.json
+*credentials*.json
+*secret*.json
+secrets.*
+.secrets
+api-keys.*
+firebase-applet-config.json
+!firebase-applet-config.example.json
